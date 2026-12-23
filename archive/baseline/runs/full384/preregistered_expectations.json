@@ -1,0 +1,12 @@
+{
+  "recorded_utc": "2026-12-08T12:35:27.378781+00:00",
+  "local_project_date": "2026-12-08",
+  "protocol_sha256": "0bef8010d90039f794494563a56bef5a5f134faf8ff5cd4ecd79ed1dc2441346",
+  "expectations": [
+    "Personalization may help more with longer histories, but this is not guaranteed.",
+    "PCA compression may reduce estimation variability but can discard click-predictive directions with low text variance.",
+    "At 15 percent training data, compressed representations or stronger regularization may be more stable; Problem 3 tests this."
+  ],
+  "note": "Recorded before any model fitting in this run; local timestamp is not an external timestamp authority.",
+  "history_order": "Official MIND documentation says history is ordered by time. We take stored rightmost k IDs (history[-k:]), per assignment last-k. No per-click timestamps exist to independently validate chronology."
+}

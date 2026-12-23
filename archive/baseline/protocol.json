@@ -1,0 +1,40 @@
+{
+  "status": "proposed_protocol_before_model_fitting",
+  "seed": 20261208,
+  "source": "train/development only",
+  "time_interpretation": "Dataset timestamps as stored; do not convert using local machine timezone",
+  "train_dates_inclusive": ["2019-11-09", "2019-11-12"],
+  "validation_date": "2019-11-13",
+  "late_holdout_date": "2019-11-14",
+  "primary_metric": "mean_impression_ndcg10",
+  "secondary_metrics": ["mean_impression_auc", "mean_positive_reciprocal_rank", "mean_impression_ndcg5"],
+  "history_buckets": {"empty": [0, 0], "short": [1, 5], "long": [6, null]},
+  "history_k_problem1": null,
+  "history_k_problem2": [null, 5],
+  "loss": "mean_candidate_binary_cross_entropy + lambda/2 * squared_L2_of_nonintercept_coefficients",
+  "candidate_weighting": "All observed candidate rows equally weighted; no negative sampling or automatic class balancing",
+  "lambda_grid": [0.000001, 0.00001, 0.0001, 0.001, 0.01, 0.1, 1.0],
+  "lambda_note": "This grid refers to the written mean-loss objective, not sklearn C or an arbitrary optimizer weight_decay",
+  "standardization": "Per-column training-only moments on assembled features; constant columns get scale 1",
+  "z_content": ["training-vocabulary category one-hot with unknown fallback", "log1p title whitespace-token count"],
+  "z_exclusions": ["user-only main effects", "original candidate position", "publication age", "CTR features in learned models for version 1"],
+  "popularity_baseline": {"score": "(training_clicks + tau * training_global_ctr)/(training_exposures + tau)", "tau": 100, "note": "Fixed reference, not an asserted optimal value. Validation news unseen in train fall back to train global CTR."},
+  "models_problem1": ["smoothed_training_ctr", "cosine_full_history", "ridge_content_e_z", "ridge_content_interaction_e_hxe_z"],
+  "paired_bootstrap": {"repeats": 2000, "interval": "95% percentile", "main_unit": "impression", "sensitivity_unit": "user", "difference": "model_A_minus_model_B"},
+  "problem2": {
+    "main_question": "How does representation dimension affect generalization across history length and seen/unseen readers?",
+    "representations": ["raw384", "pca32", "pca64", "pca128", "pca256", "pca384"],
+    "pca_fit_population": "Unique news IDs appearing as candidates or full-history items in TRAIN impressions only",
+    "pca": "Center input; no whitening; fixed basis fitted up to 384 components; use first d; L2-normalize each projected news vector before history aggregation",
+    "pca384_control": "PCA centering and rotation change diagonal interactions even without truncation; compare compressed PCA to PCA384 as well as raw384",
+    "feature_dimension": "2*d + q for the main model, d + q for content ablation; q fixed across representations",
+    "controls": ["fixed split and observed candidates", "same z_content", "content-only ablation at matching dimension", "history-stratified comparisons", "seen/unseen reader comparisons", "comparable regularization search budgets"],
+    "late_holdout": "Freeze representation, lambda, preprocessing, and interpretation before one confirmatory evaluation; no retuning from holdout results"
+  },
+  "expectations_before_model_fitting": [
+    "Personalization may help more with longer histories, but this is not guaranteed.",
+    "PCA compression may reduce estimation variability but can discard click-predictive directions with low text variance.",
+    "At 15 percent training data, compressed representations or stronger regularization may be more stable; Problem 3 tests this."
+  ],
+  "problem3_note": "Keep validation IDs fixed. Sample complete training impressions. Refit learned preprocessing and model on each retained training subset to avoid retaining information from excluded training records. Recompute seen-user flags relative to the actual subset."
+}

@@ -1,0 +1,12 @@
+{
+  "validation_new_news_candidate_fraction": 0.4443361880934052,
+  "validation_new_news_unique_fraction": 0.5973440240541218,
+  "selected_lambdas": {
+    "ridge_content": 0.01,
+    "ridge_interaction": 0.01
+  },
+  "validation_singleton_history_warning": "Unseen+empty group has only 26 users / 48 impressions in full-data run.",
+  "selection_bias": "Hyperparameters selected on this validation set. Bootstrap CIs are exploratory/conditional, not selection-adjusted.",
+  "late_holdout": "11/14 was not evaluated. It supports an independent temporal check after freezing the pipeline, not a guarantee of unbiasedness under time shift.",
+  "E1_E2_labels_used": false
+}

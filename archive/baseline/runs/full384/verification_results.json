@@ -1,0 +1,28 @@
+{
+  "status": "passed",
+  "models": {
+    "ridge_content": {
+      "reload_max_score_error": 8.881784197001252e-16,
+      "recomputed_metrics": {
+        "auc": 0.5756838250064401,
+        "mrr": 0.2521815092104853,
+        "ndcg5": 0.2611643188429896,
+        "ndcg10": 0.3226306102553749
+      }
+    },
+    "ridge_interaction": {
+      "reload_max_score_error": 8.881784197001252e-16,
+      "recomputed_metrics": {
+        "auc": 0.657824311901092,
+        "mrr": 0.31024310839678704,
+        "ndcg5": 0.3338203353290044,
+        "ndcg10": 0.39328608297257606
+      }
+    }
+  },
+  "saved_score_metric_recalculation": "passed",
+  "reference_score_reload": "passed",
+  "candidate_rows": 249408,
+  "impressions": 6327,
+  "seconds": 30.538959500030614
+}

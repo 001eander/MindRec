@@ -1,0 +1,917 @@
+全部Python源代码（可复制；各文件按标题保存即可）
+
+========================================================================
+FILE: analyze.py
+========================================================================
+"""Training-only descriptive analysis; validation-only illustrative error cases."""
+from pathlib import Path
+import json
+import numpy as np
+import pandas as pd
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+from shared import paired_bootstrap
+
+
+def rate_table(df,keys):
+    table=df.groupby(keys,observed=True).agg(exposures=('label','size'),clicks=('label','sum')).reset_index()
+    table['ctr']=table.clicks/table.exposures
+    return table
+
+
+def analyze(td,vd,scores,metrics,news,out):
+    folder=out/'analysis';folder.mkdir(exist_ok=True)
+    train=td['df'].copy()
+    category=rate_table(train,['category']).sort_values('exposures',ascending=False)
+    subcategory=rate_table(train,['category','subcategory']).sort_values('exposures',ascending=False)
+    category.to_csv(folder/'category_ctr.csv',index=False)
+    subcategory.to_csv(folder/'subcategory_ctr.csv',index=False)
+    edges=np.unique(np.quantile(train.title_length,[0,.2,.4,.6,.8,1.]))
+    edges[0]=-np.inf;edges[-1]=np.inf
+    train['length_bin']=pd.cut(train.title_length,edges,include_lowest=True).astype(str)
+    overall=rate_table(train,['length_bin'])
+    within=rate_table(train,['category','length_bin'])
+    overall.to_csv(folder/'title_length_ctr.csv',index=False)
+    within.to_csv(folder/'title_length_within_category.csv',index=False)
+    # Direct standardization on categories with >=100 exposures in every length bin.
+    n_bins=train.length_bin.nunique()
+    sufficient=within.groupby('category').filter(lambda g:len(g)==n_bins and g.exposures.min()>=100)
+    eligible=sorted(sufficient.category.unique())
+    weights=train[train.category.isin(eligible)].category.value_counts(normalize=True)
+    common_raw=rate_table(train[train.category.isin(eligible)],['length_bin'])
+    common_raw.to_csv(folder/'title_length_common_support_raw.csv',index=False)
+    adjusted=[]
+    for bin_name,g in sufficient.groupby('length_bin'):
+        adjusted.append(dict(length_bin=bin_name,category_standardized_ctr=float(sum(weights[r.category]*r.ctr for r in g.itertuples())),
+                             categories=len(eligible)))
+    adjusted=pd.DataFrame(adjusted);adjusted.to_csv(folder/'title_length_category_standardized.csv',index=False)
+    # Fixed bin ordering in figures; retain actual numeric interval labels.
+    bin_order=[str(x) for x in pd.cut(train.title_length,edges,include_lowest=True).cat.categories]
+    nonempty=train[train.history_length>0].copy()
+    nonempty['similarity_bin']=pd.cut(nonempty.cosine,[-1,-.1,0,.1,.2,.3,.4,.5,.6,.7,.8,.9,1.00001])
+    rate_table(nonempty,['similarity_bin']).to_csv(folder/'similarity_ctr.csv',index=False)
+    similarity_by_label=nonempty.groupby('label').cosine.describe(percentiles=[.1,.25,.5,.75,.9])
+    similarity_by_label.to_csv(folder/'similarity_by_label.csv')
+    deltas=[]
+    for j,r in enumerate(td['records']):
+        if not r['history']:continue
+        a,b=td['offsets'][j:j+2];y=td['y'][a:b].astype(bool);s=td['df'].cosine.to_numpy()[a:b]
+        if y.any() and (~y).any():
+            deltas.append(dict(impression_id=r['impression_id'],user_id=r['user_id'],delta=float(s[y].mean()-s[~y].mean())))
+    delta=pd.DataFrame(deltas);delta.to_csv(folder/'within_impression_similarity_difference.csv',index=False)
+    ci=paired_bootstrap(delta.delta.to_numpy(),np.zeros(len(delta)),users=delta.user_id.to_numpy())
+    summary={'training_impressions':len(td['records']),'training_candidates':len(train),
+       'similarity_clicked_mean':float(nonempty.loc[nonempty.label==1,'cosine'].mean()),
+       'similarity_unclicked_mean':float(nonempty.loc[nonempty.label==0,'cosine'].mean()),
+       'within_impression_similarity_difference_user_bootstrap':ci,
+       'title_length_bin_edges':['-inf']+edges[1:-1].tolist()+['inf'],
+       'title_standardization_categories':eligible,
+       'title_standardization_exposure_fraction':float(train.category.isin(eligible).mean()),
+       'causal_claim':False,'analysis_population':'training only; empty history excluded from semantic comparisons'}
+    (folder/'analysis_summary.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2),encoding='utf-8')
+    plt.rcParams.update({'font.size':10,'figure.dpi':130,'savefig.dpi':160})
+    fig,axs=plt.subplots(1,2,figsize=(12,5),layout='constrained')
+    cat=category.sort_values('ctr')
+    axs[0].barh(cat.category,cat.ctr*100,color='#287f8e');axs[0].set_xlabel('Click rate (%)');axs[0].set_title('Training: category click rates')
+    axs[1].barh(cat.category,cat.exposures,color='#77899b');axs[1].set_xlabel('Candidate exposures');axs[1].set_title('Training: supporting sample sizes')
+    axs[1].ticklabel_format(axis='x',style='sci',scilimits=(3,3))
+    for i,row in enumerate(cat.itertuples()):
+        if row.exposures<100:
+            axs[0].patches[i].set_color('#cccccc');axs[0].patches[i].set_hatch('//')
+    fig.savefig(folder/'01_category.png');plt.close(fig)
+    fig,axs=plt.subplots(1,2,figsize=(12,4.5),layout='constrained')
+    for label,color in [(0,'#77899b'),(1,'#d48632')]:
+        axs[0].hist(nonempty.loc[nonempty.label==label,'cosine'],bins=np.linspace(-.1,.9,51),density=True,
+              histtype='step',linewidth=1.8,label='Clicked' if label else 'Not clicked',color=color)
+    axs[0].set(xlabel='History-candidate cosine similarity',ylabel='Density',title='Nonempty histories: candidate distributions');axs[0].legend()
+    axs[1].hist(delta.delta,bins=50,color='#287f8e');axs[1].axvline(0,color='black',linewidth=1)
+    axs[1].set(xlabel='Mean clicked similarity - mean unclicked similarity',ylabel='Impressions',title='Paired within each training impression')
+    fig.savefig(folder/'02_similarity.png');plt.close(fig)
+    fig,axs=plt.subplots(1,2,figsize=(12,4.8),layout='constrained')
+    x=np.arange(len(bin_order));raw_rates=overall.set_index('length_bin').reindex(bin_order).ctr
+    axs[0].plot(x,raw_rates*100,'o--',alpha=.6,label='All categories (descriptive)')
+    axs[0].plot(x,common_raw.set_index('length_bin').reindex(bin_order).ctr*100,'^-',label='Raw CTR (common support)')
+    if not adjusted.empty:axs[0].plot(x,adjusted.set_index('length_bin').reindex(bin_order).category_standardized_ctr*100,'s-',label='Fixed category mix (common support)')
+    axs[0].legend(fontsize=8);axs[0].set_title('Title length association and category mix')
+    for c in category.head(5).category:
+        rates=within[within.category==c].set_index('length_bin').reindex(bin_order).ctr
+        axs[1].plot(x,rates*100,'o-',label=c)
+    axs[1].legend(fontsize=8);axs[1].set_title('Within the five most exposed categories')
+    for ax in axs:
+        ax.set_xticks(x,bin_order,rotation=25,ha='right');ax.set_ylabel('Click rate (%)');ax.set_xlabel('Title word-count bin')
+    fig.savefig(folder/'03_title_length.png');plt.close(fig)
+    # Transparent selection rule: worst/best changes vs content model, not typicality claims.
+    m=metrics.pivot(index='impression_id',columns='model',values='ndcg10')
+    m['delta']=m.ridge_interaction-m.ridge_content
+    selected=[('worst_vs_content',i) for i in m.sort_values(['delta']).head(5).index]
+    selected += [('best_vs_content',i) for i in m.sort_values(['delta']).tail(5).index]
+    case_rows=[];records={r['impression_id']:r for r in vd['records']}
+    for case_type,iid in selected:
+        mask=vd['df'].impression_id==iid;frame=vd['df'].loc[mask].copy()
+        for name,s in scores.items():frame[name+'_score']=s[mask.to_numpy()]
+        frame['title']=[news[n]['title'] for n in frame.news_id]
+        frame['case_type']=case_type;frame['ndcg10_delta']=float(m.loc[iid,'delta'])
+        frame['history_categories']=json.dumps(pd.Series([news[n]['category'] for n in records[iid]['history'] if n in news],dtype=str).value_counts().head(5).to_dict(),default=int)
+        case_rows.append(frame)
+    pd.concat(case_rows,ignore_index=True).to_csv(folder/'validation_cases.csv',index=False,encoding='utf-8-sig')
+
+========================================================================
+FILE: audit_and_split.py
+========================================================================
+"""Reproduce development-only audit and split manifests. Never opens dev.zip."""
+import argparse
+import csv
+import hashlib
+import io
+import json
+import zipfile
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
+
+
+def write_csv(path, rows):
+    with path.open('w', newline='', encoding='utf-8-sig') as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('--train', required=True)
+    p.add_argument('--aux', required=True)
+    p.add_argument('--out', default=str(Path(__file__).parent / 'audit'))
+    args = p.parse_args()
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(args.aux) as z:
+        manifest = list(csv.DictReader(io.TextIOWrapper(z.open('data/sample_split.csv'), encoding='utf-8')))
+        assert len({(r['source'], r['impression_id']) for r in manifest}) == len(manifest)
+        ids = {r['impression_id'] for r in manifest if r['source'] == 'train' and r['split'] == 'development'}
+        index = list(csv.DictReader(io.TextIOWrapper(z.open('data/news_embedding_index.tsv'), encoding='utf-8'), delimiter='\t'))
+        embedded = {r['news_id'] for r in index}
+        metadata = json.loads(z.read('data/embedding_metadata.json'))
+    rows = []
+    news_sets = {}
+    missing = Counter()
+    observed = set()
+    with zipfile.ZipFile(args.train) as z:
+        raw_news = z.read('news.tsv')
+        news_sha = hashlib.sha256(raw_news).hexdigest()
+        expected_sha = metadata['source_news_sha256']['train']
+        assert news_sha == expected_sha, 'train news.tsv differs from embedding source'
+        news_lookup = {r[0] for r in csv.reader(io.StringIO(raw_news.decode('utf-8')), delimiter='\t')}
+        for line in io.TextIOWrapper(z.open('behaviors.tsv'), encoding='utf-8'):
+            iid, uid, timestamp, history, candidates = line.rstrip('\r\n').split('\t')
+            if iid not in ids:
+                continue
+            assert iid not in observed
+            observed.add(iid)
+            t = datetime.strptime(timestamp, '%m/%d/%Y %I:%M:%S %p')
+            assert datetime(2019, 11, 9) <= t < datetime(2019, 11, 15)
+            part = 'train' if t < datetime(2019, 11, 13) else 'validation' if t < datetime(2019, 11, 14) else 'late_holdout'
+            history = history.split()
+            pairs = [x.rsplit('-', 1) for x in candidates.split()]
+            assert all(y in ('0', '1') for _, y in pairs)
+            assert len({i for i, _ in pairs}) == len(pairs)
+            clicks = sum(int(y) for _, y in pairs)
+            news_sets[iid] = {i for i, _ in pairs}
+            missing['candidate_embedding'] += sum(i not in embedded for i, _ in pairs)
+            missing['candidate_news_metadata'] += sum(i not in news_lookup for i, _ in pairs)
+            missing['history_embedding'] += sum(i not in embedded for i in history)
+            rows.append(dict(source='train', impression_id=iid, user_id=uid, time=t.isoformat(),
+                             phase=part, history_length=len(history),
+                             history_bucket='empty' if not history else 'short_1_5' if len(history) <= 5 else 'long_6_plus',
+                             candidate_count=len(pairs), click_count=clicks,
+                             auc_eligible=int(0 < clicks < len(pairs))))
+    assert observed == ids, 'Missing development impressions'
+    rows.sort(key=lambda r: (r['time'], int(r['impression_id'])))
+    seen = {r['user_id'] for r in rows if r['phase'] == 'train'}
+    for r in rows:
+        r['seen_user_train'] = int(r['user_id'] in seen)
+    write_csv(out / 'development_manifest.csv', rows)
+    # The late manifest contains only grouping metadata, not candidate labels/scores.
+    for phase in ('train', 'validation', 'late_holdout'):
+        selected = [r for r in rows if r['phase'] == phase]
+        write_csv(out / (phase + '_manifest.csv'), [
+            {k: v for k, v in r.items() if k not in ('candidate_count', 'click_count', 'auc_eligible')}
+            for r in selected])
+    def summarize(rs):
+        n = sum(r['candidate_count'] for r in rs)
+        clicks = sum(r['click_count'] for r in rs)
+        return dict(impressions=len(rs), users=len({r['user_id'] for r in rs}),
+                    candidate_news=len(set().union(*(news_sets[r['impression_id']] for r in rs))),
+                    candidate_rows=n, clicks=clicks, ctr=clicks/n,
+                    empty_history=sum(r['history_length'] == 0 for r in rs),
+                    auc_ineligible=sum(not r['auc_eligible'] for r in rs))
+    summary = {'development': summarize(rows), 'phases': {},
+               'daily_impressions': dict(sorted(Counter(r['time'][:10] for r in rows).items())),
+               'missing': dict(missing), 'train_news_sha256_matches_embedding_source': news_sha == expected_sha,
+               'note': 'Aggregate label counts are integrity checks only. No late/E1/E2 model evaluation performed.'}
+    for phase in ('train', 'validation', 'late_holdout'):
+        summary['phases'][phase] = summarize([r for r in rows if r['phase'] == phase])
+    groups = []
+    for phase in ('validation', 'late_holdout'):
+        for seen_flag in (1, 0):
+            for bucket in ('all', 'empty', 'short_1_5', 'long_6_plus'):
+                rs = [r for r in rows if r['phase'] == phase and r['seen_user_train'] == seen_flag
+                      and (bucket == 'all' or r['history_bucket'] == bucket)]
+                groups.append(dict(phase=phase, seen_user_train=seen_flag, history_bucket=bucket,
+                                   impressions=len(rs), users=len({r['user_id'] for r in rs})))
+    write_csv(out / 'strata_counts.csv', groups)
+    (out / 'summary.json').write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding='utf-8')
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    print('VALIDATION GROUPS', [g for g in groups if g['phase'] == 'validation'])
+
+
+if __name__ == '__main__':
+    main()
+
+========================================================================
+FILE: run_baseline.py
+========================================================================
+"""One-command training, analysis, prediction reload verification and handoff."""
+from train import parser,run
+from verify_and_finalize import verify_and_finalize
+
+if __name__=='__main__':
+    args=parser().parse_args()
+    run(args)
+    verify_and_finalize(args.out,args.train,args.aux)
+
+========================================================================
+FILE: shared.py
+========================================================================
+"""Reusable history/features/evaluation helpers; not a fitted model or training runner.
+NumPy only. Preprocessing and model fitting must use training data only.
+"""
+import hashlib
+import numpy as np
+
+
+def build_history(history_ids, news_to_row, news_vectors, history_k=None):
+    """Average selected news vectors then L2-normalize; zero for no valid history.
+    news_vectors must already use the desired representation (raw or fitted PCA).
+    history_k=None selects all; history_k=5 selects the last five stored IDs BEFORE
+    filtering missing IDs. Do not fill missing recent IDs from older history.
+    File order is preserved; no per-history timestamps are provided by this helper.
+    """
+    if history_k is not None and (not isinstance(history_k, int) or history_k <= 0):
+        raise ValueError('history_k must be None or a positive integer')
+    ids = list(history_ids)
+    chosen = ids if history_k is None else ids[-history_k:]
+    known = [news_to_row[i] for i in chosen if i in news_to_row]
+    h = np.zeros(news_vectors.shape[1], dtype=np.float32)
+    if known:
+        h = np.asarray(news_vectors[known].mean(axis=0), dtype=np.float32)
+        norm = float(np.linalg.norm(h))
+        if norm > 0:
+            h /= norm
+    return h, dict(raw_length=len(ids), selected_length=len(chosen), valid_length=len(known))
+
+
+def feature_batch(candidate_vectors, history_vectors, content_covariates=None, interaction=True):
+    """Unstandardized [e, h*e, z_content]; one candidate per row, float32.
+    Estimate column means/stds with training batches only; reuse at inference.
+    Keep z_content identical between the content-only and interaction models.
+    """
+    e = np.asarray(candidate_vectors, dtype=np.float32)
+    h = np.asarray(history_vectors, dtype=np.float32)
+    if e.ndim != 2 or e.shape != h.shape:
+        raise ValueError('candidate and history arrays must have equal 2-D shape')
+    blocks = [e]
+    if interaction:
+        blocks.append(e * h)
+    if content_covariates is not None:
+        z = np.asarray(content_covariates, dtype=np.float32)
+        if z.ndim != 2 or len(z) != len(e):
+            raise ValueError('invalid content covariates')
+        blocks.append(z)
+    return np.concatenate(blocks, axis=1)
+
+
+def impression_metrics(labels, scores, candidate_ids, impression_key, seed=20261208):
+    """Group AUC; mean reciprocal ranks over ALL positives; binary nDCG@5/10.
+    AUC ties receive half credit. Ranking ties use an ID-based deterministic hash,
+    independent of original candidate order and labels. This is an explicit tie
+    policy, not a claim of bit-for-bit equivalence to reference np.argsort ties.
+    No positives: MRR/nDCG NaN (exclude and report count); single class: AUC NaN.
+    """
+    raw_y = np.asarray(labels)
+    if not np.isin(raw_y, [0, 1]).all():
+        raise ValueError('Binary labels required')
+    y, s = raw_y.astype(int), np.asarray(scores, dtype=float)
+    if y.ndim != 1 or s.shape != y.shape or not len(y) or len(candidate_ids) != len(y):
+        raise ValueError('Invalid input lengths')
+    if not np.isin(y, [0, 1]).all() or not np.isfinite(s).all():
+        raise ValueError('Binary labels and finite scores required')
+    if len(set(candidate_ids)) != len(candidate_ids):
+        raise ValueError('Duplicate candidates in impression')
+    pos = int(y.sum())
+    neg = len(y) - pos
+    auc = float('nan')
+    if pos and neg:
+        order = np.argsort(s, kind='stable')
+        ss, yy = s[order], y[order]
+        starts = np.r_[0, np.flatnonzero(np.diff(ss)) + 1]
+        ends = np.r_[starts[1:], len(y)]
+        rank_sum = sum(float(yy[a:b].sum()) * (a + 1 + b) / 2 for a, b in zip(starts, ends))
+        auc = (rank_sum - pos * (pos + 1) / 2) / (pos * neg)
+    ties = [hashlib.sha256(f'{seed}|{impression_key}|{i}'.encode()).hexdigest() for i in candidate_ids]
+    order = sorted(range(len(y)), key=lambda j: (-s[j], ties[j], str(candidate_ids[j])))
+    ranked = y[order]
+    out = {'auc': float(auc), 'mrr': float('nan'), 'ndcg5': float('nan'), 'ndcg10': float('nan')}
+    if pos:
+        out['mrr'] = float(np.sum(ranked / np.arange(1, len(y)+1)) / pos)
+        for k in (5, 10):
+            discounts = 1 / np.log2(np.arange(2, min(k, len(y))+2))
+            out[f'ndcg{k}'] = float(np.sum(ranked[:k]*discounts) / discounts[:min(pos, k)].sum())
+    return out
+
+
+def paired_bootstrap(values_a, values_b, users=None, repeats=2000, seed=20261208):
+    """95% percentile CI for A-B; aligned per-impression arrays REQUIRED.
+    users=None: resample impressions. Otherwise sample users with replacement and
+    retain all their impressions; estimand remains the impression-weighted mean.
+    These CIs condition on fitted models; they do not include training uncertainty.
+    """
+    a, b = np.asarray(values_a, float), np.asarray(values_b, float)
+    if a.ndim != 1 or a.shape != b.shape or repeats < 1:
+        raise ValueError('Invalid inputs')
+    valid = np.isfinite(a) & np.isfinite(b)
+    delta = (a-b)[valid]
+    if not len(delta):
+        raise ValueError('No jointly valid impressions')
+    rng = np.random.default_rng(seed)
+    if users is None:
+        sums, counts = delta, np.ones(len(delta))
+    else:
+        u = np.asarray(users)
+        if u.shape != a.shape:
+            raise ValueError('users length mismatch')
+        _, inv = np.unique(u[valid], return_inverse=True)
+        sums, counts = np.bincount(inv, weights=delta), np.bincount(inv)
+    result = np.empty(repeats)
+    for r in range(repeats):
+        idx = rng.integers(0, len(sums), size=len(sums))
+        result[r] = sums[idx].sum()/counts[idx].sum()
+    lo, hi = np.quantile(result, [.025, .975])
+    return dict(difference=float(delta.mean()), ci_low=float(lo), ci_high=float(hi),
+                valid_impressions=len(delta), resampling_units=len(sums), repeats=repeats)
+
+
+def nested_impression_subsets(impression_ids, fractions=(.15, .35, 1.), seed=20261208):
+    """Stable input-order-independent nested subsets; floor(n*f), at least one.
+    Sample whole impressions; use the same seed for all fractions. Does not sample
+    candidates. Use several seeds to assess training-subsample variability.
+    """
+    ids = sorted(map(str, impression_ids))
+    if not ids or len(set(ids)) != len(ids):
+        raise ValueError('Need nonempty unique impression IDs')
+    if any(not 0 < f <= 1 for f in fractions):
+        raise ValueError('Fractions must lie in (0,1]')
+    permutation = np.random.default_rng(seed).permutation(len(ids))
+    return {f: {ids[i] for i in permutation[:max(1, int(len(ids)*f))]} for f in fractions}
+
+========================================================================
+FILE: test_shared.py
+========================================================================
+"""Small mathematical checks of evaluation and leakage-sensitive history selection."""
+import unittest
+import numpy as np
+from shared import build_history, impression_metrics, paired_bootstrap, feature_batch
+
+
+class SharedTests(unittest.TestCase):
+    def test_multi_positive_mrr(self):
+        m = impression_metrics([1,0,1], [3,2,1], ['a','b','c'], 'train:1')
+        self.assertAlmostEqual(m['mrr'], (1+1/3)/2)
+        self.assertAlmostEqual(m['auc'], .5)
+        self.assertAlmostEqual(m['ndcg5'], (1+1/2)/(1+1/np.log2(3)))
+
+    def test_auc_against_pair_definition(self):
+        rng = np.random.default_rng(10)
+        for _ in range(30):
+            y = np.r_[1,0,rng.integers(0,2,18)]
+            s = rng.integers(0,4,len(y))
+            p,n = s[y==1],s[y==0]
+            expected = ((p[:,None]>n).mean()+.5*(p[:,None]==n).mean())
+            m = impression_metrics(y,s,list(map(str,range(len(y)))),'train:2')
+            self.assertAlmostEqual(m['auc'],expected)
+
+    def test_ties_do_not_depend_on_input_order(self):
+        a = impression_metrics([1,0,1],[0,0,0],['a','b','c'],'train:1')
+        b = impression_metrics([1,1,0],[0,0,0],['c','a','b'],'train:1')
+        self.assertEqual(a,b)
+
+    def test_history_truncate_before_missing(self):
+        h,info = build_history(['a','b','missing'],{'a':0,'b':1},np.eye(2),history_k=1)
+        np.testing.assert_array_equal(h,[0,0])
+        self.assertEqual(info['valid_length'],0)
+        h,_ = build_history(['a','b'],{'a':0,'b':1},np.eye(2))
+        np.testing.assert_allclose(h,np.ones(2)/np.sqrt(2),rtol=1e-6)
+
+    def test_constant_bootstrap_difference(self):
+        for users in (None,['u','u','v']):
+            r = paired_bootstrap([.2,.4,.8],[.1,.3,.7],users=users,repeats=50)
+            self.assertAlmostEqual(r['ci_low'],.1)
+            self.assertAlmostEqual(r['ci_high'],.1)
+
+    def test_empty_positive_policy_and_features(self):
+        m = impression_metrics([0,0],[0,1],['a','b'],'train:1')
+        self.assertTrue(all(np.isnan(v) for v in m.values()))
+        e=np.array([[1,2]],dtype=float);h=np.array([[3,4]],dtype=float)
+        np.testing.assert_array_equal(feature_batch(e,h),[[1,2,3,8]])
+
+
+if __name__ == '__main__':
+    unittest.main()
+
+========================================================================
+FILE: test_training.py
+========================================================================
+import unittest
+import tempfile
+from pathlib import Path
+import numpy as np
+from shared import nested_impression_subsets,build_history
+from train import objective,fit_representation
+
+class TrainingTests(unittest.TestCase):
+    def test_nested_subsets(self):
+        ids=list(map(str,range(100)))
+        a=nested_impression_subsets(ids,seed=12);b=nested_impression_subsets(ids[::-1],seed=12)
+        self.assertEqual(a,b);self.assertTrue(a[.15]<a[.35]<a[1.])
+        self.assertEqual([len(a[f]) for f in [.15,.35,1.]],[15,35,100])
+
+    def test_last_five_exact_end(self):
+        vectors=np.eye(8,dtype=np.float32);lookup={str(i):i for i in range(8)}
+        h,_=build_history(list(lookup),lookup,vectors,history_k=5)
+        np.testing.assert_array_equal(np.flatnonzero(h),np.arange(3,8))
+
+    def test_objective_matches_double_reference(self):
+        from scipy.special import expit
+        rng=np.random.default_rng(2);x=rng.normal(size=(70,9)).astype(np.float32);y=rng.integers(0,2,70)
+        t=rng.normal(size=10);lam=.03
+        value,gradient=objective(t,x,y,lam,17)
+        logits=x.astype(float)@t[:-1]+t[-1]
+        expected=np.mean(np.logaddexp(0,logits)-y*logits)+lam/2*np.sum(t[:-1]**2)
+        g=np.r_[x.astype(float).T@(expit(logits)-y)/len(y)+lam*t[:-1],np.mean(expit(logits)-y)]
+        self.assertAlmostEqual(value,expected,places=6);np.testing.assert_allclose(gradient,g,atol=1e-7)
+
+    def test_pca_fit_population_and_shared_projection(self):
+        x=np.random.default_rng(5).normal(size=(15,6)).astype(np.float32)
+        lookup={str(i):i for i in range(15)}
+        tr=[{'history':['0','1'],'news_ids':['2','3','4']}]
+        with tempfile.TemporaryDirectory() as tmp:
+            out=Path(tmp);v=fit_representation(tr,x,lookup,3,out);p=np.load(out/'pca.npz')
+            self.assertEqual(set(p['fit_news_ids']),set(map(str,range(5))))
+            np.testing.assert_allclose(p['mean'],x[:5].mean(axis=0,dtype=float))
+            expected=(x-p['mean'])@p['components'];expected/=np.linalg.norm(expected,axis=1,keepdims=True)
+            np.testing.assert_allclose(v,expected,atol=1e-6)
+            p.close()
+            x[14]+=1000;v2=fit_representation(tr,x,lookup,3,out)
+            np.testing.assert_allclose(v[:5],v2[:5],atol=1e-6)
+
+if __name__=='__main__':unittest.main()
+
+========================================================================
+FILE: train.py
+========================================================================
+"""End-to-end baseline. Only train ZIP + development manifest are opened.
+Run: python train.py --train TRAIN.zip --aux AUX.zip --out runs/full384
+Problem 2: --history-k 5 --pca-dim 64; Problem 3: --fraction .15 --subset-seed 11.
+No negative sampling. PCA/scaler/categories/popularity refit per invocation subset.
+"""
+import os
+for _name in ('OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS', 'MKL_NUM_THREADS'):
+    os.environ[_name] = os.environ.get('MIND_THREADS', '4')
+import argparse
+import csv
+import ctypes
+import hashlib
+import io
+import json
+import platform
+import sys
+import time
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+import numpy as np
+import pandas as pd
+import scipy
+from scipy.optimize import minimize
+from scipy.special import expit
+from shared import build_history, feature_batch, impression_metrics, paired_bootstrap, nested_impression_subsets
+
+
+def save_json(path, obj):
+    path.write_text(json.dumps(obj, ensure_ascii=False, indent=2, default=str), encoding='utf-8')
+
+
+def sha(path):
+    h = hashlib.sha256()
+    with open(path,'rb') as f:
+        for b in iter(lambda:f.read(1024*1024), b''): h.update(b)
+    return h.hexdigest()
+
+
+def peak_memory():
+    if os.name != 'nt': return None
+    from ctypes import wintypes
+    class Counters(ctypes.Structure):
+        _fields_=[('cb',wintypes.DWORD),('PageFaultCount',wintypes.DWORD)]+[(k,ctypes.c_size_t) for k in
+          ['PeakWorkingSetSize','WorkingSetSize','QuotaPeakPagedPoolUsage','QuotaPagedPoolUsage',
+           'QuotaPeakNonPagedPoolUsage','QuotaNonPagedPoolUsage','PagefileUsage','PeakPagefileUsage']]
+    c=Counters();c.cb=ctypes.sizeof(c)
+    ctypes.windll.kernel32.GetCurrentProcess.restype=wintypes.HANDLE
+    ctypes.windll.psapi.GetProcessMemoryInfo.argtypes=[wintypes.HANDLE,ctypes.POINTER(Counters),wintypes.DWORD]
+    ctypes.windll.psapi.GetProcessMemoryInfo.restype=wintypes.BOOL
+    ok=ctypes.windll.psapi.GetProcessMemoryInfo(ctypes.windll.kernel32.GetCurrentProcess(),ctypes.byref(c),c.cb)
+    return {'peak_working_set_bytes':c.PeakWorkingSetSize,'peak_pagefile_bytes':c.PeakPagefileUsage} if ok else None
+
+
+def load_data(train_path, aux_path, fraction, subset_seed):
+    with zipfile.ZipFile(aux_path) as z:
+        splits=pd.read_csv(z.open('data/sample_split.csv'),dtype={'impression_id':str})
+        ids=set(splits.loc[(splits.source=='train')&(splits.split=='development'),'impression_id'])
+        index=pd.read_csv(z.open('data/news_embedding_index.tsv'),sep='\t').sort_values('row')
+        assert np.array_equal(index.row,np.arange(len(index))) and index.news_id.is_unique
+        vectors=np.load(io.BytesIO(z.read('data/news_embedding.npy')),allow_pickle=False)
+        metadata=json.loads(z.read('data/embedding_metadata.json'))
+    lookup=dict(zip(index.news_id,range(len(index))))
+    impressions=[]
+    with zipfile.ZipFile(train_path) as z:
+        news_raw=z.read('news.tsv')
+        assert hashlib.sha256(news_raw).hexdigest()==metadata['source_news_sha256']['train']
+        news={x[0]:dict(category=x[1],subcategory=x[2],title=x[3],title_length=len(x[3].split()))
+              for x in csv.reader(io.StringIO(news_raw.decode('utf-8')),delimiter='\t')}
+        for line in io.TextIOWrapper(z.open('behaviors.tsv'),encoding='utf-8'):
+            iid,uid,t,h,c=line.rstrip('\r\n').split('\t')
+            if iid not in ids: continue
+            timestamp=datetime.strptime(t,'%m/%d/%Y %I:%M:%S %p')
+            # Discard late holdout BEFORE parsing its candidate labels.
+            if timestamp>=datetime(2019,11,14): continue
+            phase='train' if timestamp<datetime(2019,11,13) else 'validation'
+            candidates=[v.rsplit('-',1) for v in c.split()]
+            impressions.append(dict(source='train',impression_id=iid,user_id=uid,time=timestamp.isoformat(),phase=phase,
+                 history=h.split(),news_ids=[n for n,_ in candidates],labels=[int(y) for _,y in candidates]))
+    impressions.sort(key=lambda x:(x['time'],int(x['impression_id'])))
+    tr=[r for r in impressions if r['phase']=='train']
+    va=[r for r in impressions if r['phase']=='validation']
+    chosen=nested_impression_subsets([r['impression_id'] for r in tr],(fraction,),subset_seed)[fraction]
+    tr=[r for r in tr if r['impression_id'] in chosen]
+    seen={r['user_id'] for r in tr}
+    for r in tr+va:
+        r['seen_user_train']=r['user_id'] in seen
+        r['history_length']=len(r['history'])
+        r['history_bucket']='empty' if not r['history'] else 'short_1_5' if len(r['history'])<=5 else 'long_6_plus'
+    assert len(va)==6327 and len(tr)==max(1,int(19321*fraction))
+    return tr,va,news,lookup,vectors,index.news_id.to_numpy()
+
+
+def fit_representation(tr,vectors,lookup,dim,out):
+    if dim is None: return vectors
+    if not 1<=dim<=vectors.shape[1]: raise ValueError('Invalid PCA dimension')
+    fit_ids=sorted({i for r in tr for i in r['history']+r['news_ids']})
+    rows=np.array([lookup[i] for i in fit_ids])
+    x=vectors[rows].astype(np.float64)
+    center=x.mean(axis=0);x-=center
+    covariance=x.T@x/max(1,len(x)-1)
+    eigenvalues,basis=np.linalg.eigh(covariance)
+    order=np.argsort(eigenvalues)[::-1];eigenvalues=eigenvalues[order];basis=basis[:,order]
+    # Canonical signs for consistent representations across runs.
+    signs=np.sign(basis[np.argmax(np.abs(basis),axis=0),np.arange(basis.shape[1])]);basis*=signs
+    np.savez(out/'pca.npz',mean=center,components=basis[:,:dim],eigenvalues=eigenvalues,fit_news_ids=np.array(fit_ids))
+    projected=((vectors-center)@basis[:,:dim]).astype(np.float32)
+    norms=np.linalg.norm(projected,axis=1,keepdims=True)
+    return projected/np.maximum(norms,1e-12)
+
+
+def flatten(records,news,lookup,vectors,history_k):
+    offsets=np.r_[0,np.cumsum([len(r['labels']) for r in records])]
+    candidate_ids=np.array([i for r in records for i in r['news_ids']])
+    rows=np.array([lookup[i] for i in candidate_ids],dtype=np.int32)
+    group=np.repeat(np.arange(len(records),dtype=np.int32),np.diff(offsets))
+    labels=np.array([y for r in records for y in r['labels']],dtype=np.float64)
+    histories=np.stack([build_history(r['history'],lookup,vectors,history_k)[0] for r in records])
+    cosine=np.einsum('ij,ij->i',vectors[rows],histories[group])
+    df=pd.DataFrame({'source':'train','impression_id':[records[g]['impression_id'] for g in group],
+          'user_id':[records[g]['user_id'] for g in group],'news_id':candidate_ids,'label':labels.astype(int),
+          'category':[news[i]['category'] for i in candidate_ids],
+          'subcategory':[news[i]['subcategory'] for i in candidate_ids],
+          'title_length':[news[i]['title_length'] for i in candidate_ids],
+          'history_length':[records[g]['history_length'] for g in group],
+          'seen_user_train':[records[g]['seen_user_train'] for g in group],
+          'history_bucket':[records[g]['history_bucket'] for g in group], 'cosine':cosine})
+    return dict(records=records,offsets=offsets,ids=candidate_ids,rows=rows,group=group,y=labels,h=histories,df=df)
+
+
+def make_matrix(data,vectors,categories,interaction,path,batch_size):
+    d=vectors.shape[1];p=d*(2 if interaction else 1)+len(categories)+2
+    x=np.lib.format.open_memmap(path,mode='w+',dtype='float32',shape=(len(data['y']),p))
+    category_map={c:i for i,c in enumerate(categories)}
+    cat=np.array([category_map.get(c,len(categories)) for c in data['df'].category])
+    lengths=np.log1p(data['df'].title_length.to_numpy()).astype(np.float32)
+    sums=np.zeros(p);squares=np.zeros(p)
+    for a in range(0,len(x),batch_size):
+        b=min(a+batch_size,len(x));z=np.zeros((b-a,len(categories)+2),np.float32)
+        z[np.arange(b-a),cat[a:b]]=1;z[:,-1]=lengths[a:b]
+        block=feature_batch(vectors[data['rows'][a:b]],data['h'][data['group'][a:b]],z,interaction)
+        x[a:b]=block
+        sums+=block.sum(axis=0,dtype=np.float64)
+        squares+=np.einsum('ij,ij->j',block,block,dtype=np.float64)
+    x.flush()
+    mean=sums/len(x);variance=np.maximum(squares/len(x)-mean**2,0)
+    scale=np.sqrt(variance);scale[scale<1e-8]=1
+    return x,mean,scale
+
+
+def standardize_inplace(x,mean,scale,batch_size):
+    for a in range(0,len(x),batch_size):
+        x[a:a+batch_size]=(x[a:a+batch_size]-mean)/scale
+    x.flush()
+
+
+def objective(theta,x,y,lam,batch_size):
+    # Float32 matrix products; float64 reductions/objective and optimizer state.
+    w=theta[:-1].astype(np.float32);bias=float(theta[-1])
+    loss=0.;grad=np.zeros(len(theta))
+    for a in range(0,len(y),batch_size):
+        b=min(a+batch_size,len(y));block=x[a:b]
+        logits=(block@w).astype(np.float64)+bias
+        loss+=np.sum(np.logaddexp(0,logits)-y[a:b]*logits)
+        residual=expit(logits)-y[a:b]
+        grad[:-1]+=(block.T@residual.astype(np.float32)).astype(np.float64)
+        grad[-1]+=residual.sum()
+    loss=loss/len(y)+lam/2*np.dot(theta[:-1],theta[:-1])
+    grad/=len(y);grad[:-1]+=lam*theta[:-1]
+    return loss,grad
+
+
+def predict(theta,x,batch_size):
+    scores=np.empty(len(x),np.float64)
+    for a in range(0,len(x),batch_size):
+        scores[a:a+batch_size]=(x[a:a+batch_size]@theta[:-1].astype(np.float32)).astype(float)+theta[-1]
+    return scores
+
+
+def evaluate(data,scores,model):
+    result=[]
+    for j,r in enumerate(data['records']):
+        a,b=data['offsets'][j:j+2]
+        m=impression_metrics(data['y'][a:b],scores[a:b],r['news_ids'],'train:'+r['impression_id'])
+        result.append(dict(model=model,source='train',impression_id=r['impression_id'],user_id=r['user_id'],
+            seen_user_train=r['seen_user_train'],history_length=r['history_length'],history_bucket=r['history_bucket'],
+            candidate_count=int(b-a),click_count=int(data['y'][a:b].sum()),**m))
+    df=pd.DataFrame(result)
+    means={m:float(df[m].mean()) for m in ('auc','mrr','ndcg5','ndcg10')}
+    return df,means
+
+
+def fit_ridge(train_data,val_data,vectors,categories,interaction,args,out):
+    name='ridge_interaction' if interaction else 'ridge_content'
+    cache=out/'cache';cache.mkdir(exist_ok=True)
+    tx,mean,scale=make_matrix(train_data,vectors,categories,interaction,cache/(name+'_train.npy'),args.batch_size)
+    vx,_,_=make_matrix(val_data,vectors,categories,interaction,cache/(name+'_validation.npy'),args.batch_size)
+    standardize_inplace(tx,mean,scale,args.batch_size);standardize_inplace(vx,mean,scale,args.batch_size)
+    d=vectors.shape[1]
+    names=[f'e_{i}' for i in range(d)]+([f'hxe_{i}' for i in range(d)] if interaction else [])
+    names += ['category_'+c for c in categories]+['category_UNKNOWN','log1p_title_length']
+    save_json(out/(name+'_feature_names.json'),names)
+    initial=np.zeros(tx.shape[1]+1);p=train_data['y'].mean();initial[-1]=np.log(p/(1-p))
+    trials=[];best=None;best_value=-np.inf
+    for lam in sorted(args.lambdas,reverse=True):
+        started=time.perf_counter();calls=[0]
+        def fun(theta):
+            value,grad=objective(theta,tx,train_data['y'],lam,args.batch_size)
+            calls[0]+=1
+            if calls[0]%40==0: print(name,'lambda',lam,'calls',calls[0],'loss',round(value,7),'grad',round(float(abs(grad).max()),7),flush=True)
+            return value,grad
+        opt=minimize(fun,initial,method='L-BFGS-B',jac=True,
+                     options={'maxiter':args.maxiter,'gtol':1e-5,'ftol':1e-11,'maxls':40,'maxcor':20})
+        loss,grad=fun(opt.x);gnorm=float(abs(grad).max())
+        if gnorm>3e-5:
+            retry=minimize(fun,opt.x,method='L-BFGS-B',jac=True,
+                      options={'maxiter':args.maxiter*2,'gtol':1e-5,'ftol':1e-12,'maxls':60,'maxcor':30})
+            if retry.fun<=loss: opt=retry
+            loss,grad=fun(opt.x);gnorm=float(abs(grad).max())
+        converged=gnorm<=3e-5
+        scores=predict(opt.x,vx,args.batch_size);metrics,means=evaluate(val_data,scores,name)
+        trial=dict(model=name,lambda_=lam,objective=float(loss),gradient_inf=gnorm,
+                   convergence_accepted=converged,optimizer_success=bool(opt.success),message=str(opt.message),
+                   iterations=int(opt.nit),objective_calls=calls[0],seconds=time.perf_counter()-started,**means)
+        trials.append(trial);pd.DataFrame(trials).to_csv(out/(name+'_tuning.csv'),index=False)
+        print('TRIAL',json.dumps(trial),flush=True)
+        if converged and means['ndcg10']>best_value:
+            best_value=means['ndcg10'];best=(scores.copy(),metrics.copy(),trial)
+            np.savez(out/(name+'.npz'),coef=opt.x[:-1],intercept=opt.x[-1],mean=mean,scale=scale,
+                     lambda_=lam,categories=np.array(categories),feature_names=np.array(names),dimension=d,
+                     history_k=-1 if args.history_k is None else args.history_k)
+        initial=opt.x.copy()
+    if best is None: raise RuntimeError('No sufficiently converged fit; inspect tuning.csv')
+    np.save(out/(name+'_validation_scores.npy'),best[0])
+    del tx,vx
+    return best,trials
+
+
+def run(args):
+    out=Path(args.out);out.mkdir(parents=True,exist_ok=True)
+    if (out/'run_info.json').exists(): raise RuntimeError('Output already has a completed run; choose a new --out')
+    start=time.perf_counter()
+    protocol=json.loads((Path(__file__).parent/'protocol.json').read_text(encoding='utf-8'))
+    args.lambdas=protocol['lambda_grid'] if args.lambdas is None else args.lambdas
+    stamp={'recorded_utc':datetime.now(timezone.utc).isoformat(), 'local_project_date':'2026-12-08',
+      'protocol_sha256':sha(Path(__file__).parent/'protocol.json'),
+      'expectations':protocol['expectations_before_model_fitting'],
+      'note':'Recorded before any model fitting in this run; local timestamp is not an external timestamp authority.',
+      'history_order':'Official MIND documentation says history is ordered by time. We take stored rightmost k IDs (history[-k:]), per assignment last-k. No per-click timestamps exist to independently validate chronology.'}
+    prereg=out/'preregistered_expectations.json'
+    if not prereg.exists(): save_json(prereg,stamp)
+    save_json(out/'arguments.json',vars(args))
+    tr,va,news,lookup,raw,news_ids=load_data(args.train,args.aux,args.fraction,args.subset_seed)
+    print('DATA',len(tr),len(va),'PCA',args.pca_dim,'history',args.history_k,flush=True)
+    for label,records in [('train',tr),('validation',va)]:
+        pd.DataFrame([{k:v for k,v in r.items() if k not in ('history','news_ids','labels')} for r in records]).to_csv(out/(label+'_manifest.csv'),index=False)
+    vectors=fit_representation(tr,raw,lookup,args.pca_dim,out)
+    td=flatten(tr,news,lookup,vectors,args.history_k);vd=flatten(va,news,lookup,vectors,args.history_k)
+    categories=sorted(td['df'].category.unique())
+    counts=np.bincount(td['rows'],minlength=len(vectors));clicks=np.bincount(td['rows'],weights=td['y'],minlength=len(vectors))
+    prior=td['y'].mean();tau=protocol['popularity_baseline']['tau'];heat=(clicks+tau*prior)/(counts+tau)
+    np.savez(out/'popularity.npz',news_ids=news_ids,exposures=counts,clicks=clicks,global_ctr=prior,tau=tau)
+    np.savez(out/'cosine_config.npz',history_k=-1 if args.history_k is None else args.history_k,dimension=vectors.shape[1])
+    scores={'popularity':heat[vd['rows']],'cosine':vd['df'].cosine.to_numpy()}
+    per=[];summary=[]
+    for name,s in scores.items():
+        m,v=evaluate(vd,s,name);per.append(m);summary.append(dict(model=name,lambda_=None,**v))
+    for interaction in (False,True):
+        (s,m,trial),trials=fit_ridge(td,vd,vectors,categories,interaction,args,out)
+        name=trial['model'];scores[name]=s;per.append(m);summary.append(dict(model=name,lambda_=trial['lambda_'],**{k:trial[k] for k in ('auc','mrr','ndcg5','ndcg10')}))
+    result=pd.DataFrame(summary);result.to_csv(out/'validation_results.csv',index=False)
+    im=pd.concat(per,ignore_index=True);im.to_csv(out/'impression_metrics.csv',index=False)
+    pred=vd['df'].copy()
+    for name,s in scores.items():pred[name+'_score']=s
+    pred['history_k']='all' if args.history_k is None else str(args.history_k)
+    pred['representation']='raw384' if args.pca_dim is None else 'pca'+str(args.pca_dim)
+    pred['news_seen_train']=counts[vd['rows']]>0
+    pred.to_csv(out/'validation_predictions.csv.gz',index=False,compression='gzip')
+    group_tables=[]
+    for keys in [['model'],['model','seen_user_train'],['model','history_bucket'],['model','seen_user_train','history_bucket']]:
+        g=im.groupby(keys,dropna=False)
+        table=g[['auc','mrr','ndcg5','ndcg10']].mean().reset_index()
+        table['impressions']=g.size().to_numpy();table['users']=g.user_id.nunique().to_numpy()
+        table['grouping']='+'.join(keys);group_tables.append(table)
+    pd.concat(group_tables,ignore_index=True).to_csv(out/'stratified_metrics.csv',index=False)
+    intervals=[]
+    a=im[im.model=='ridge_interaction'].set_index('impression_id')
+    for comparison in ['ridge_content','cosine','popularity']:
+        b=im[im.model==comparison].set_index('impression_id').loc[a.index]
+        for metric in ['auc','mrr','ndcg5','ndcg10']:
+            for unit in ['impression','user']:
+                ci=paired_bootstrap(a[metric].to_numpy(),b[metric].to_numpy(),
+                   users=a.user_id.to_numpy() if unit=='user' else None,repeats=args.bootstrap)
+                intervals.append(dict(comparison='ridge_interaction - '+comparison,metric=metric,unit=unit,**ci))
+    pd.DataFrame(intervals).to_csv(out/'paired_intervals.csv',index=False)
+    from analyze import analyze
+    analyze(td,vd,scores,im,news,out)
+    save_json(out/'run_info.json',dict(started_utc=stamp['recorded_utc'],completed_utc=datetime.now(timezone.utc).isoformat(),
+       seconds=time.perf_counter()-start,memory=peak_memory(),python=sys.version,executable=sys.executable,
+       platform=platform.platform(),numpy=np.__version__,scipy=scipy.__version__,pandas=pd.__version__,threads=os.environ['OPENBLAS_NUM_THREADS'],
+       train_zip_sha256=sha(args.train),aux_zip_sha256=sha(args.aux),
+       train_impressions=len(tr),validation_impressions=len(va),train_candidates=len(td['y']),validation_candidates=len(vd['y']),
+       E1_E2_labels_used=False,late_holdout_evaluated=False,
+       optimization='L-BFGS-B exact full-data mean loss, batched matrix products; no stochastic subsampling',
+       memory_note='Peak process working set on Windows, includes memory-mapped pages; not machine-wide peak'))
+    print('FINAL RESULTS\n'+result.to_string(index=False),flush=True)
+
+
+def parser():
+    p=argparse.ArgumentParser()
+    p.add_argument('--train',required=True);p.add_argument('--aux',required=True);p.add_argument('--out',required=True)
+    p.add_argument('--fraction',type=float,default=1.);p.add_argument('--subset-seed',type=int,default=20261208)
+    p.add_argument('--history-k',type=int,default=None);p.add_argument('--pca-dim',type=int,default=None)
+    p.add_argument('--batch-size',type=int,default=32768);p.add_argument('--maxiter',type=int,default=300)
+    p.add_argument('--lambdas',nargs='+',type=float,default=None);p.add_argument('--bootstrap',type=int,default=2000)
+    return p
+
+
+if __name__=='__main__':
+    run(parser().parse_args())
+
+========================================================================
+FILE: verify_and_finalize.py
+========================================================================
+"""Reload fitted models, verify saved scores, add subgroup CIs and handoff artifacts.
+Run after train.py, or use run_baseline.py to run both with one command.
+"""
+import argparse
+import json
+import hashlib
+import time
+from pathlib import Path
+import numpy as np
+import pandas as pd
+from shared import feature_batch,nested_impression_subsets,paired_bootstrap
+from train import load_data,flatten,evaluate,save_json,sha
+
+
+def verify_and_finalize(out_path,train_path=None,aux_path=None):
+    started=time.perf_counter();out=Path(out_path)
+    args=json.loads((out/'arguments.json').read_text(encoding='utf-8'))
+    train_path=train_path or args['train'];aux_path=aux_path or args['aux']
+    tr,va,news,lookup,vectors,news_ids=load_data(train_path,aux_path,args['fraction'],args['subset_seed'])
+    if args['pca_dim'] is not None:
+        with np.load(out/'pca.npz') as p:
+            vectors=((vectors-p['mean'])@p['components']).astype(np.float32)
+        vectors/=np.maximum(np.linalg.norm(vectors,axis=1,keepdims=True),1e-12)
+    data=flatten(va,news,lookup,vectors,args['history_k'])
+    saved=pd.read_csv(out/'validation_predictions.csv.gz',dtype={'impression_id':str})
+    assert saved[['impression_id','news_id']].equals(data['df'][['impression_id','news_id']])
+    checks={}
+    for name in ['ridge_content','ridge_interaction']:
+        with np.load(out/(name+'.npz')) as model:
+            categories=model['categories'].tolist();mapping={c:i for i,c in enumerate(categories)}
+            cat=np.array([mapping.get(c,len(categories)) for c in data['df'].category])
+            scores=np.empty(len(saved));batch=args['batch_size']
+            for a in range(0,len(saved),batch):
+                b=min(a+batch,len(saved));z=np.zeros((b-a,len(categories)+2),np.float32)
+                z[np.arange(b-a),cat[a:b]]=1
+                z[:,-1]=np.log1p(data['df'].title_length.to_numpy()[a:b])
+                raw=feature_batch(vectors[data['rows'][a:b]],data['h'][data['group'][a:b]],z,name=='ridge_interaction')
+                x=((raw-model['mean'])/model['scale']).astype(np.float32)
+                scores[a:b]=(x@model['coef'].astype(np.float32)).astype(float)+model['intercept']
+        error=float(np.max(abs(scores-saved[name+'_score'].to_numpy())))
+        assert error<2e-5,(name,error)
+        _,metric=evaluate(data,scores,name)
+        checks[name]={'reload_max_score_error':error,'recomputed_metrics':metric}
+    with np.load(out/'popularity.npz') as p:
+        pop=(p['clicks']+float(p['tau'])*float(p['global_ctr']))/(p['exposures']+float(p['tau']))
+        np.testing.assert_allclose(pop[data['rows']],saved.popularity_score,atol=1e-12)
+    np.testing.assert_allclose(data['df'].cosine,saved.cosine_score,atol=1e-7)
+    # Recompute all exported metrics from persisted score files, not in-memory training results.
+    reevaluated=[]
+    for name in ['popularity','cosine','ridge_content','ridge_interaction']:
+        m,means=evaluate(data,saved[name+'_score'].to_numpy(),name)
+        reevaluated.append(m)
+        expected=pd.read_csv(out/'validation_results.csv').set_index('model').loc[name]
+        np.testing.assert_allclose([means[k] for k in ['auc','mrr','ndcg5','ndcg10']],expected[['auc','mrr','ndcg5','ndcg10']].astype(float),atol=1e-12)
+    im=pd.concat(reevaluated,ignore_index=True)
+    # Main comparison, aligned by impression ID. Include both coarse and joint strata.
+    a=im[im.model=='ridge_interaction'].set_index('impression_id')
+    b=im[im.model=='ridge_content'].set_index('impression_id').loc[a.index]
+    intervals=[]
+    groups=[('all',np.ones(len(a),bool))]
+    for seen in (True,False): groups.append(('seen='+str(seen),a.seen_user_train.to_numpy()==seen))
+    for bucket in ['empty','short_1_5','long_6_plus']:
+        groups.append(('history='+bucket,a.history_bucket.to_numpy()==bucket))
+        for seen in (True,False):
+            groups.append(('seen='+str(seen)+';history='+bucket,(a.history_bucket.to_numpy()==bucket)&(a.seen_user_train.to_numpy()==seen)))
+    for label,mask in groups:
+        aa,bb=a.loc[mask],b.loc[mask]
+        for metric in ['auc','mrr','ndcg5','ndcg10']:
+            for unit in ['impression','user']:
+                result=paired_bootstrap(aa[metric],bb[metric],users=aa.user_id if unit=='user' else None,repeats=args['bootstrap'])
+                intervals.append(dict(group=label,metric=metric,unit=unit,users=aa.user_id.nunique(),**result))
+    pd.DataFrame(intervals).to_csv(out/'stratified_paired_intervals.csv',index=False)
+    # Same candidate scores and labels, alternate order-independent tie seeds for reference robustness.
+    from shared import impression_metrics
+    tie_rows=[]
+    for name in ['popularity','cosine']:
+        for seed in [20261208,20261209,20261210]:
+            values=[]
+            for j,r in enumerate(data['records']):
+                start,end=data['offsets'][j:j+2]
+                values.append(impression_metrics(data['y'][start:end],saved[name+'_score'].to_numpy()[start:end],r['news_ids'],'train:'+r['impression_id'],seed=seed))
+            tie_rows.append(dict(model=name,tie_seed=seed,**pd.DataFrame(values).mean().to_dict()))
+    pd.DataFrame(tie_rows).to_csv(out/'tie_seed_sensitivity.csv',index=False)
+    # Export all nested subset IDs, but do not execute Problem 3 experiments.
+    selected=[]
+    for seed in [20261208,20261209,20261210]:
+        subsets=nested_impression_subsets([r['impression_id'] for r in tr],seed=seed)
+        for fraction,ids in subsets.items():
+            for iid in sorted(ids):selected.append(dict(source='train',impression_id=iid,fraction=fraction,subset_seed=seed))
+    pd.DataFrame(selected).to_csv(out/'problem3_nested_subsets.csv.gz',index=False,compression='gzip')
+    # All run records originate in the train package; explicitly materialize source key.
+    for phase in ['train','validation']:
+        path=out/(phase+'_manifest.csv');df=pd.read_csv(path,dtype={'impression_id':str})
+        if 'source' not in df:df.insert(0,'source','train');df.to_csv(path,index=False)
+    diagnostics={'validation_new_news_candidate_fraction':float((~saved.news_seen_train).mean()),
+        'validation_new_news_unique_fraction':float((~saved.drop_duplicates('news_id').news_seen_train).mean()),
+        'selected_lambdas':pd.read_csv(out/'validation_results.csv').set_index('model')['lambda_'].dropna().to_dict(),
+        'validation_singleton_history_warning':'Unseen+empty group has only 26 users / 48 impressions in full-data run.',
+        'selection_bias':'Hyperparameters selected on this validation set. Bootstrap CIs are exploratory/conditional, not selection-adjusted.',
+        'late_holdout':'11/14 was not evaluated. It supports an independent temporal check after freezing the pipeline, not a guarantee of unbiasedness under time shift.',
+        'E1_E2_labels_used':False}
+    save_json(out/'diagnostics.json',diagnostics)
+    save_json(out/'verification_results.json',{'status':'passed','models':checks,
+        'saved_score_metric_recalculation':'passed','reference_score_reload':'passed',
+        'candidate_rows':len(saved),'impressions':len(va),'seconds':time.perf_counter()-started})
+    print('VERIFIED',json.dumps(checks),flush=True)
+
+
+if __name__=='__main__':
+    p=argparse.ArgumentParser();p.add_argument('--out',required=True);p.add_argument('--train');p.add_argument('--aux')
+    a=p.parse_args();verify_and_finalize(a.out,a.train,a.aux)

@@ -1,0 +1,11 @@
+{
+  "ridge_content": {
+    "max_absolute_score_difference": 0.0,
+    "exactly_equal": true
+  },
+  "ridge_interaction": {
+    "max_absolute_score_difference": 0.0,
+    "exactly_equal": true
+  },
+  "validation_results_equal": true
+}

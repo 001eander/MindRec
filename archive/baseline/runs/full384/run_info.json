@@ -1,0 +1,26 @@
+{
+  "started_utc": "2026-12-08T12:38:17.844538+00:00",
+  "completed_utc": "2026-12-08T12:40:33.364255+00:00",
+  "seconds": 135.5200861999765,
+  "memory": {
+    "peak_working_set_bytes": 3954405376,
+    "peak_pagefile_bytes": 2732113920
+  },
+  "python": "3.13.2 (tags/v3.13.2:4f8bb39, Feb  4 2025, 15:23:48) [MSC v.1942 64 bit (AMD64)]",
+  "executable": "D:\\python\\python.exe",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "numpy": "2.5.3",
+  "scipy": "1.18.1",
+  "pandas": "3.0.2",
+  "threads": "4",
+  "train_zip_sha256": "6ef97a271580b98ccfc4301ada55cc639423cb0576a78b8dcfcf74a4dbcc3194",
+  "aux_zip_sha256": "e38a2c59f8087dbabf15e0675783a94db8d47ec60b993e7d22879975774bc6b6",
+  "train_impressions": 19321,
+  "validation_impressions": 6327,
+  "train_candidates": 688350,
+  "validation_candidates": 249408,
+  "E1_E2_labels_used": false,
+  "late_holdout_evaluated": false,
+  "optimization": "L-BFGS-B exact full-data mean loss, batched matrix products; no stochastic subsampling",
+  "memory_note": "Peak process working set on Windows, includes memory-mapped pages; not machine-wide peak"
+}

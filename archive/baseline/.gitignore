@@ -1,0 +1,51 @@
+# archive/baseline 归档目录专用忽略规则
+# 已归档的 runs/full384、audit/ 和交接文档保留版本控制；
+# 仅忽略运行产生的缓存、临时文件及新复现输出。
+
+# 系统与编辑器杂项
+.DS_Store
+Thumbs.db
+Desktop.ini
+._*
+*~
+*.swp
+*.swo
+
+# Python 缓存与测试/类型检查产物
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+.coverage
+.coverage.*
+htmlcov/
+*.egg-info/
+
+# 虚拟环境
+.venv/
+venv/
+env/
+
+# 训练脚本生成的磁盘 memmap 缓存（README 说明 cache/ 不打包）
+cache/
+runs/*/cache/
+
+# 日志：保留本次归档的日志证据，忽略之后新产生的日志
+*.log
+!audit_recheck.log
+!training.log
+!training_reproduced.log
+
+# 新的复现运行默认忽略，避免误提交大体积产物；仅保留已归档的 full384
+runs/*
+!runs/full384/
+
+# audit_and_split.py 的重新核验输出
+audit_recheck/
+
+# 临时文件
+*.tmp
+*.part

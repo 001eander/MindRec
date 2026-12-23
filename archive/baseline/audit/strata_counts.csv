@@ -1,0 +1,17 @@
+﻿phase,seen_user_train,history_bucket,impressions,users
+validation,1,all,4797,3035
+validation,1,empty,111,72
+validation,1,short_1_5,489,406
+validation,1,long_6_plus,4197,2557
+validation,0,all,1530,1185
+validation,0,empty,48,26
+validation,0,short_1_5,466,373
+validation,0,long_6_plus,1016,786
+late_holdout,1,all,4495,2853
+late_holdout,1,empty,112,74
+late_holdout,1,short_1_5,412,341
+late_holdout,1,long_6_plus,3971,2438
+late_holdout,0,all,1554,1171
+late_holdout,0,empty,43,32
+late_holdout,0,short_1_5,453,364
+late_holdout,0,long_6_plus,1058,775

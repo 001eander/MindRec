@@ -1,0 +1,40 @@
+{
+  "training_impressions": 19321,
+  "training_candidates": 688350,
+  "similarity_clicked_mean": 0.21712826192378998,
+  "similarity_unclicked_mean": 0.15878678858280182,
+  "within_impression_similarity_difference_user_bootstrap": {
+    "difference": 0.053056415616434614,
+    "ci_low": 0.05121772873410194,
+    "ci_high": 0.05491828119671919,
+    "valid_impressions": 18927,
+    "resampling_units": 7934,
+    "repeats": 2000
+  },
+  "title_length_bin_edges": [
+    "-inf",
+    8.0,
+    10.0,
+    11.0,
+    13.0,
+    "inf"
+  ],
+  "title_standardization_categories": [
+    "autos",
+    "entertainment",
+    "finance",
+    "foodanddrink",
+    "health",
+    "lifestyle",
+    "movies",
+    "news",
+    "sports",
+    "travel",
+    "tv",
+    "video",
+    "weather"
+  ],
+  "title_standardization_exposure_fraction": 0.957668337328394,
+  "causal_claim": false,
+  "analysis_population": "training only; empty history excluded from semantic comparisons"
+}

@@ -1,0 +1,60 @@
+{
+  "development": {
+    "impressions": 31697,
+    "users": 10024,
+    "candidate_news": 14002,
+    "candidate_rows": 1181137,
+    "clicks": 48066,
+    "ctr": 0.04069468656049213,
+    "empty_history": 708,
+    "auc_ineligible": 0
+  },
+  "phases": {
+    "train": {
+      "impressions": 19321,
+      "users": 8081,
+      "candidate_news": 9272,
+      "candidate_rows": 688350,
+      "clicks": 28954,
+      "ctr": 0.04206290404590688,
+      "empty_history": 394,
+      "auc_ineligible": 0
+    },
+    "validation": {
+      "impressions": 6327,
+      "users": 4220,
+      "candidate_news": 3991,
+      "candidate_rows": 249408,
+      "clicks": 9618,
+      "ctr": 0.03856331793687452,
+      "empty_history": 159,
+      "auc_ineligible": 0
+    },
+    "late_holdout": {
+      "impressions": 6049,
+      "users": 4024,
+      "candidate_news": 3974,
+      "candidate_rows": 243379,
+      "clicks": 9494,
+      "ctr": 0.03900911746699592,
+      "empty_history": 155,
+      "auc_ineligible": 0
+    }
+  },
+  "daily_impressions": {
+    "2019-11-09": 2790,
+    "2019-11-10": 2983,
+    "2019-11-11": 6712,
+    "2019-11-12": 6836,
+    "2019-11-13": 6327,
+    "2019-11-14": 6049
+  },
+  "missing": {
+    "candidate_embedding": 0,
+    "candidate_news_metadata": 0,
+    "history_embedding": 0
+  },
+  "train_news_sha256_matches_embedding_source": true,
+  "note": "Aggregate label counts are integrity checks only. No late/E1/E2 model evaluation performed."
+}
+VALIDATION GROUPS [{'phase': 'validation', 'seen_user_train': 1, 'history_bucket': 'all', 'impressions': 4797, 'users': 3035}, {'phase': 'validation', 'seen_user_train': 1, 'history_bucket': 'empty', 'impressions': 111, 'users': 72}, {'phase': 'validation', 'seen_user_train': 1, 'history_bucket': 'short_1_5', 'impressions': 489, 'users': 406}, {'phase': 'validation', 'seen_user_train': 1, 'history_bucket': 'long_6_plus', 'impressions': 4197, 'users': 2557}, {'phase': 'validation', 'seen_user_train': 0, 'history_bucket': 'all', 'impressions': 1530, 'users': 1185}, {'phase': 'validation', 'seen_user_train': 0, 'history_bucket': 'empty', 'impressions': 48, 'users': 26}, {'phase': 'validation', 'seen_user_train': 0, 'history_bucket': 'short_1_5', 'impressions': 466, 'users': 373}, {'phase': 'validation', 'seen_user_train': 0, 'history_bucket': 'long_6_plus', 'impressions': 1016, 'users': 786}]
