@@ -1,0 +1,16 @@
+base_config: base.yaml
+exp_name: smoke_test_gpu
+train_fraction: 0.10
+epochs: 1
+patience: 1
+batch_size: 32
+eval_batch_size: 64
+save_val_predictions: false
+
+model:
+  scorer_type: neural_biencoder
+  backbone: frozen_minilm
+  history_agg: target_attention
+  use_subcat: true
+  use_entity: true
+  use_relation: true

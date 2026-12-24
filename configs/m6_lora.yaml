@@ -1,0 +1,21 @@
+base_config: base.yaml
+exp_name: m6_lora_r8
+epochs: 8
+patience: 3
+batch_size: 8
+grad_accum_steps: 4
+eval_batch_size: 64
+lr_backbone: 2.0e-4
+lr_head: 1.0e-3
+weight_decay: 1.0e-2
+encode_micro_batch_size: 128
+
+model:
+  scorer_type: neural_biencoder
+  backbone: lora_minilm
+  lora_rank: 8
+  lora_dropout: 0.05
+  history_agg: target_attention
+  use_subcat: true
+  use_entity: true
+  use_relation: false

@@ -1,0 +1,26 @@
+base_config: base.yaml
+exp_name: m7_qwen3_emb_r8
+epochs: 6
+patience: 2
+batch_size: 4
+grad_accum_steps: 8
+eval_batch_size: 64
+train_max_history_len: 100
+lr_backbone: 1.0e-4
+lr_head: 1.0e-3
+weight_decay: 1.0e-2
+encode_micro_batch_size: 32
+
+model:
+  scorer_type: neural_biencoder
+  backbone: lora_llm
+  lora_rank: 8
+  lora_dropout: 0.05
+  model_name_or_path: models_cache/Qwen3-Embedding-0.6B
+  model_revision: null
+  max_seq_length: 192
+  gradient_checkpointing: true
+  history_agg: target_attention
+  use_subcat: true
+  use_entity: true
+  use_relation: false

@@ -1,0 +1,13 @@
+base_config: base.yaml
+exp_name: m2_target_attn
+loss_type: listwise
+epochs: 15
+patience: 4
+
+model:
+  scorer_type: neural_biencoder
+  backbone: frozen_minilm
+  history_agg: target_attention
+  use_subcat: false
+  use_entity: false
+  use_relation: false
