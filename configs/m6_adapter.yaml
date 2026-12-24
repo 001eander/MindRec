@@ -1,0 +1,17 @@
+base_config: base.yaml
+exp_name: m6_adapter_r8
+epochs: 15
+patience: 4
+batch_size: 32
+lr_head: 1.0e-3
+weight_decay: 1.0e-2
+
+model:
+  scorer_type: neural_biencoder
+  backbone: adapter_minilm
+  lora_rank: 8
+  lora_dropout: 0.05
+  history_agg: target_attention
+  use_subcat: true
+  use_entity: true
+  use_relation: false

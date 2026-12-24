@@ -1,0 +1,16 @@
+base_config: base.yaml
+exp_name: m1_linear_listwise
+loss_type: listwise
+epochs: 20
+patience: 4
+batch_size: 64
+lr_head: 5.0e-3
+weight_decay: 1.0e-2
+
+model:
+  scorer_type: linear_interaction
+  backbone: frozen_minilm
+  history_agg: mean
+  use_subcat: false
+  use_entity: false
+  use_relation: false

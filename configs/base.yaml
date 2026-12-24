@@ -1,0 +1,48 @@
+exp_name: base
+data_dir: data
+output_root: runs
+
+train_fraction: 1.0
+subset_seed: 20261208
+train_seed: 20261208
+
+history_mode: full
+train_max_history_len: null
+train_max_negatives: null
+
+loss_type: listwise
+epochs: 15
+patience: 4
+batch_size: 32
+eval_batch_size: 64
+grad_accum_steps: 1
+lr_backbone: 2.0e-4
+lr_head: 1.0e-3
+weight_decay: 1.0e-2
+warmup_ratio: 0.1
+max_grad_norm: 1.0
+precision: auto
+encode_micro_batch_size: 128
+num_workers: 0
+save_val_predictions: false
+
+model:
+  scorer_type: neural_biencoder
+  backbone: frozen_minilm
+  lora_rank: 0
+  lora_dropout: 0.05
+  model_name_or_path: sentence-transformers/all-MiniLM-L6-v2
+  model_revision: 1110a243fdf4706b3f48f1d95db1a4f5529b4d41
+  max_seq_length: 256
+  local_files_only: true
+  gradient_checkpointing: false
+  d_model: 256
+  num_heads: 4
+  dropout: 0.1
+  history_agg: target_attention
+  use_subcat: false
+  use_entity: false
+  use_relation: false
+  relation_top_m: 2
+  relation_proj_dim: 16
+  relation_max_hist: 8
