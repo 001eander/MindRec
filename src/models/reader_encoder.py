@@ -9,7 +9,7 @@ import torch.nn.functional as F
 from torch import nn
 
 
-class UserEncoder(nn.Module):
+class ReaderEncoder(nn.Module):
     """Aggregate Reading History representations into candidate-aligned reader representations."""
 
     def __init__(

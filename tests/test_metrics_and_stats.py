@@ -92,8 +92,8 @@ def test_paired_bootstrap_and_stratified_metrics() -> None:
     # Known deterministic difference of +0.2 across users
     a = np.array([0.8, 0.7, 0.6, 0.5])
     b = np.array([0.6, 0.5, 0.4, 0.3])
-    users = np.array(["U1", "U1", "U2", "U3"])
-    ci = paired_bootstrap(a, b, users=users, repeats=500, seed=20261208)
+    readers = np.array(["U1", "U1", "U2", "U3"])
+    ci = paired_bootstrap(a, b, readers=readers, repeats=500, seed=20261208)
     assert ci["difference"] == pytest.approx(0.2)
     assert ci["ci_low"] == pytest.approx(0.2)
     assert ci["ci_high"] == pytest.approx(0.2)

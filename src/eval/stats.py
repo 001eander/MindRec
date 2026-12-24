@@ -14,7 +14,7 @@ def paired_bootstrap(
     values_a: Sequence[float] | np.ndarray,
     values_b: Sequence[float] | np.ndarray,
     *,
-    users: Sequence[str] | np.ndarray | None = None,
+    readers: Sequence[str] | np.ndarray | None = None,
     repeats: int = 2000,
     seed: int = 20261208,
 ) -> dict[str, float | int]:
@@ -29,14 +29,14 @@ def paired_bootstrap(
         raise ValueError("No jointly valid impressions")
 
     rng = np.random.default_rng(seed)
-    if users is None:
+    if readers is None:
         sums = delta
         counts = np.ones(len(delta), dtype=float)
     else:
-        u = np.asarray(users)
-        if u.shape != a.shape:
-            raise ValueError("users length mismatch")
-        _, inv = np.unique(u[valid], return_inverse=True)
+        r_ids = np.asarray(readers)
+        if r_ids.shape != a.shape:
+            raise ValueError("readers length mismatch")
+        _, inv = np.unique(r_ids[valid], return_inverse=True)
         sums = np.bincount(inv, weights=delta).astype(float)
         counts = np.bincount(inv).astype(float)
 

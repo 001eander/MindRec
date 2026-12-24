@@ -51,11 +51,17 @@ class ExperimentConfig:
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> ExperimentConfig:
         data = dict(raw)
+        data.pop("runtime", None)  # Metadata emitted in config_resolved.yaml
         model_dict = data.pop("model", {})
         if not isinstance(model_dict, dict):
             raise TypeError("`model` section in config must be a mapping")
-        valid_top = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
-        return cls(**valid_top, model=RankerConfig.from_dict(model_dict))
+        unknown = sorted(k for k in data if k not in cls.__dataclass_fields__)
+        if unknown:
+            raise ValueError(
+                f"Unknown top-level config keys: {unknown}. "
+                "Model switches belong under `model.*`."
+            )
+        return cls(**data, model=RankerConfig.from_dict(model_dict))
 
 
 def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
@@ -66,10 +72,6 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
         else:
             merged[k] = v
     return merged
-
-
-def _parse_scalar(val: str) -> Any:
-    return yaml.safe_load(val)
 
 
 def apply_dotted_overrides(raw: dict[str, Any], overrides: list[str]) -> dict[str, Any]:
@@ -85,7 +87,7 @@ def apply_dotted_overrides(raw: dict[str, Any], overrides: list[str]) -> dict[st
             if key not in cursor or not isinstance(cursor[key], dict):
                 cursor[key] = {}
             cursor = cursor[key]
-        cursor[keys[-1]] = _parse_scalar(val_str.strip())
+        cursor[keys[-1]] = yaml.safe_load(val_str.strip())
     return out
 
 

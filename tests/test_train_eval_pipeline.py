@@ -70,12 +70,16 @@ def test_train_and_reload_evaluate_tiny_subset_with_guardrails(tmp_path: Path) -
         evaluate_checkpoint(run_dir / "best.pt", split="E2")
 
     # Reloading checkpoint on the same 128 val impressions must match saved nDCG@10 tightly
+    # and export best/worst case analysis rows cleanly
     reloaded = evaluate_checkpoint(
         run_dir / "best.pt",
         split="val",
         max_impressions=128,
-        save_outputs=False,
+        save_outputs=True,
+        export_cases=3,
     )
     assert reloaded["overall"]["ndcg10"] == pytest.approx(
         saved_metrics["val_overall"]["ndcg10"], abs=1e-6
     )
+    assert (run_dir / "val_cases.csv").exists()
+    assert (run_dir / "val_cases.csv").stat().st_size > 0

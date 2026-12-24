@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
-from typing import Iterable
 
 import numpy as np
 import pandas as pd
@@ -150,3 +150,19 @@ def save_manifests(data_dir: Path | str, output_dir: Path | str) -> dict[str, Pa
     pd.DataFrame(subset_rows).to_csv(subset_path, index=False, compression="gzip")
     written["problem3_subsets"] = subset_path
     return written
+
+
+def main() -> None:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Generate and persist development split manifests.")
+    parser.add_argument("--data-dir", type=str, default="data")
+    parser.add_argument("--output-dir", type=str, default="data/manifests")
+    args = parser.parse_args()
+    written = save_manifests(args.data_dir, args.output_dir)
+    for name, path in written.items():
+        print(f"{name}: {path}")
+
+
+if __name__ == "__main__":
+    main()

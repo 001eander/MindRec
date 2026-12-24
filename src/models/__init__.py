@@ -1,1 +1,1 @@
-"""Modular news/user encoders, KG matchers, and ranking heads."""
+"""Modular news/reader encoders, KG matchers, and ranking heads."""

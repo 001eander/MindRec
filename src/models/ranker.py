@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -13,8 +12,8 @@ from torch import nn
 
 from src.models.kg_matcher import KGMatcher
 from src.models.news_fusion import NewsFusion
+from src.models.reader_encoder import ReaderEncoder
 from src.models.text_encoder import MINILM_MODEL_NAME, MINILM_REVISION, TextEncoder
-from src.models.user_encoder import UserEncoder
 
 
 @dataclass
@@ -51,8 +50,10 @@ class RankerConfig:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> RankerConfig:
-        valid = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
-        return cls(**valid)
+        unknown = sorted(k for k in data if k not in cls.__dataclass_fields__)
+        if unknown:
+            raise ValueError(f"Unknown model config keys: {unknown}")
+        return cls(**data)
 
 
 def compute_ranking_loss(
@@ -117,14 +118,25 @@ class NewsRanker(nn.Module):
 
         self.linear_head: nn.Linear | None = None
         self.news_fusion: NewsFusion | None = None
-        self.user_encoder: UserEncoder | None = None
+        self.reader_encoder: ReaderEncoder | None = None
         self.content_head: nn.Sequential | None = None
         self.kg_matcher: KGMatcher | None = None
 
         if config.scorer_type == "linear_interaction":
+            if config.use_subcat or config.use_entity or config.use_relation:
+                raise ValueError(
+                    "scorer_type='linear_interaction' reproduces Problem 1 baseline and does not "
+                    "support use_subcat/use_entity/use_relation; switch to 'neural_biencoder'."
+                )
+            if config.history_agg != "mean":
+                raise ValueError(
+                    "scorer_type='linear_interaction' requires history_agg='mean'."
+                )
             # Exact baseline feature space: [e, h * e, onehot(cat), title_log_len_std]
             linear_in = 2 * text_dim + config.num_categories + 1
             self.linear_head = nn.Linear(linear_in, 1)
+            self.register_buffer("linear_mean", torch.zeros(linear_in, dtype=torch.float32))
+            self.register_buffer("linear_std", torch.ones(linear_in, dtype=torch.float32))
         else:
             self.news_fusion = NewsFusion(
                 text_dim=text_dim,
@@ -135,7 +147,7 @@ class NewsRanker(nn.Module):
                 use_entity=config.use_entity,
                 dropout=config.dropout,
             )
-            self.user_encoder = UserEncoder(
+            self.reader_encoder = ReaderEncoder(
                 d_model=config.d_model,
                 history_agg=config.history_agg,
                 num_heads=config.num_heads,
@@ -157,6 +169,45 @@ class NewsRanker(nn.Module):
                     relation_max_hist=config.relation_max_hist,
                 )
 
+    def set_linear_scaler(self, mean: torch.Tensor, std: torch.Tensor) -> None:
+        """Install training-only per-column feature moments for `linear_interaction` parity."""
+        if self.config.scorer_type != "linear_interaction":
+            raise ValueError("set_linear_scaler is only valid for scorer_type='linear_interaction'")
+        safe_std = torch.where(std > 1e-8, std, torch.ones_like(std))
+        lin_mean: torch.Tensor = self.linear_mean  # type: ignore[assignment]
+        lin_std: torch.Tensor = self.linear_std  # type: ignore[assignment]
+        lin_mean.copy_(mean.to(device=lin_mean.device, dtype=lin_mean.dtype))
+        lin_std.copy_(safe_std.to(device=lin_std.device, dtype=lin_std.dtype))
+
+    def build_linear_features(
+        self,
+        *,
+        text_embs: torch.Tensor,
+        cat_ids: torch.Tensor,
+        title_log_len_std: torch.Tensor,
+        history_local_idx: torch.Tensor,
+        history_mask: torch.Tensor,
+        cand_local_idx: torch.Tensor,
+    ) -> torch.Tensor:
+        """Construct unstandardized baseline feature tensor `[e, h * e, onehot(cat), title_len]`."""
+        hist_e = text_embs[history_local_idx]  # (B, L, D)
+        mask_f = history_mask.unsqueeze(-1).to(hist_e.dtype)
+        hist_sum = (hist_e * mask_f).sum(dim=1)
+        hist_cnt = mask_f.sum(dim=1).clamp(min=1.0)
+        hist_mean = hist_sum / hist_cnt
+        has_hist = history_mask.any(dim=1).unsqueeze(-1).to(hist_e.dtype)
+        h_norm = F.normalize(hist_mean, p=2, dim=-1) * has_hist  # (B, D)
+
+        cand_e = text_embs[cand_local_idx]  # (B, K, D)
+        h_exp = h_norm.unsqueeze(1).expand_as(cand_e)
+        interaction = cand_e * h_exp
+
+        cand_cat = F.one_hot(
+            cat_ids[cand_local_idx], num_classes=self.config.num_categories
+        ).to(cand_e.dtype)
+        cand_len = title_log_len_std[cand_local_idx].unsqueeze(-1).to(cand_e.dtype)
+        return torch.cat([cand_e, interaction, cand_cat, cand_len], dim=-1)
+
     def forward_from_unique_features(
         self,
         *,
@@ -171,7 +222,6 @@ class NewsRanker(nn.Module):
         history_local_idx: torch.Tensor,
         history_mask: torch.Tensor,
         cand_local_idx: torch.Tensor,
-        cand_mask: torch.Tensor,
         exact_qid_feats: torch.Tensor,
     ) -> torch.Tensor:
         """Score a batch from already-computed unique-news text embeddings `(U, text_dim)`."""
@@ -180,30 +230,23 @@ class NewsRanker(nn.Module):
 
         if self.config.scorer_type == "linear_interaction":
             assert self.linear_head is not None
-            hist_e = text_embs[history_local_idx]  # (B, L, D)
-            mask_f = history_mask.unsqueeze(-1).to(hist_e.dtype)
-            hist_sum = (hist_e * mask_f).sum(dim=1)
-            hist_cnt = mask_f.sum(dim=1).clamp(min=1.0)
-            hist_mean = hist_sum / hist_cnt
-            has_hist = history_mask.any(dim=1).unsqueeze(-1).to(hist_e.dtype)
-            h_norm = F.normalize(hist_mean, p=2, dim=-1) * has_hist  # (B, D)
-
-            cand_e = text_embs[cand_local_idx]  # (B, K, D)
-            h_exp = h_norm.unsqueeze(1).expand_as(cand_e)
-            interaction = cand_e * h_exp
-
-            cand_cat = F.one_hot(
-                cat_ids[cand_local_idx], num_classes=self.config.num_categories
-            ).to(cand_e.dtype)
-            cand_len = title_log_len_std[cand_local_idx].unsqueeze(-1).to(cand_e.dtype)
-
-            feats = torch.cat([cand_e, interaction, cand_cat, cand_len], dim=-1)
-            linear_out: torch.Tensor = self.linear_head(feats).squeeze(-1)
+            feats = self.build_linear_features(
+                text_embs=text_embs,
+                cat_ids=cat_ids,
+                title_log_len_std=title_log_len_std,
+                history_local_idx=history_local_idx,
+                history_mask=history_mask,
+                cand_local_idx=cand_local_idx,
+            )
+            lin_mean: torch.Tensor = self.linear_mean  # type: ignore[assignment]
+            lin_std: torch.Tensor = self.linear_std  # type: ignore[assignment]
+            feats_std = (feats - lin_mean.to(feats.dtype)) / lin_std.to(feats.dtype)
+            linear_out: torch.Tensor = self.linear_head(feats_std).squeeze(-1)
             return linear_out
 
         assert (
             self.news_fusion is not None
-            and self.user_encoder is not None
+            and self.reader_encoder is not None
             and self.content_head is not None
         )
         e_news = self.news_fusion(
@@ -217,8 +260,8 @@ class NewsRanker(nn.Module):
         hist_news = e_news[history_local_idx]  # (B, L, d_model)
         cand_news = e_news[cand_local_idx]  # (B, K, d_model)
 
-        user_repr = self.user_encoder(hist_news, history_mask, cand_news)  # (B, K, d_model)
-        match_score = (user_repr * cand_news).sum(dim=-1) / math.sqrt(self.config.d_model)
+        reader_repr = self.reader_encoder(hist_news, history_mask, cand_news)  # (B, K, d_model)
+        match_score = (reader_repr * cand_news).sum(dim=-1) / math.sqrt(self.config.d_model)
         content_score = self.content_head(cand_news).squeeze(-1)
         scores: torch.Tensor = match_score + content_score
 
@@ -281,6 +324,3 @@ class NewsRanker(nn.Module):
 
     def trainable_param_count(self) -> int:
         return sum(p.numel() for p in self.parameters() if p.requires_grad)
-
-    def iter_backbone_params(self) -> Iterator[nn.Parameter]:
-        yield from self.text_encoder.backbone_parameters()

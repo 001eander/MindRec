@@ -6,7 +6,11 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from src.data.dataset import EXACT_QID_FEAT_DIM
 from src.data.loaders import ENTITY_EMBEDDING_DIM
+
+_ENTITY_CONTINUOUS_FEAT_DIM = 2
+_NONZERO_DISPLACEMENT_EPS = 1e-4
 
 
 class KGMatcher(nn.Module):
@@ -33,8 +37,10 @@ class KGMatcher(nn.Module):
 
         self.entity_head: nn.Linear | None = None
         if use_entity:
-            # 2 continuous entity match scalars (attn_sim, max_sim) + 3 exact WikidataId features
-            self.entity_head = nn.Linear(5, 1, bias=False)
+            # 2 continuous entity match scalars (attn_sim, max_sim) + exact WikidataId features
+            self.entity_head = nn.Linear(
+                _ENTITY_CONTINUOUS_FEAT_DIM + EXACT_QID_FEAT_DIM, 1, bias=False
+            )
 
         self.rel_proj: nn.Linear | None = None
         self.rel_head: nn.Linear | None = None
@@ -44,9 +50,10 @@ class KGMatcher(nn.Module):
                     f"use_relation=True requires relation_matrix of shape (R, {entity_dim})"
                 )
             rel_mat = relation_matrix.float()
-            self.register_buffer("rel_mat", rel_mat)
-            self.register_buffer("rel_norm", F.normalize(rel_mat, p=2, dim=-1))
-            self.register_buffer("rel_sq", (rel_mat * rel_mat).sum(dim=-1))  # (R,)
+            # Non-persistent buffers so Phase 4 dev/relation_embedding.vec is never overwritten by train checkpoint
+            self.register_buffer("rel_mat", rel_mat, persistent=False)
+            self.register_buffer("rel_norm", F.normalize(rel_mat, p=2, dim=-1), persistent=False)
+            self.register_buffer("rel_sq", (rel_mat * rel_mat).sum(dim=-1), persistent=False)
             self.rel_proj = nn.Linear(entity_dim, relation_proj_dim, bias=False)
             # 2 scalar TransE scores (max_cos, -min_L2) + relation_proj_dim inferred relation features
             self.rel_head = nn.Linear(2 + relation_proj_dim, 1, bias=False)
@@ -56,46 +63,30 @@ class KGMatcher(nn.Module):
         hist_top_ent: torch.Tensor,
         hist_top_mask: torch.Tensor,
         hist_valid: torch.Tensor,
-        sim_matrix: torch.Tensor,
+        cand_len: int,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Select up to `relation_max_hist` history items per candidate (no OOM on L=386)."""
+        """Select up to `relation_max_hist` most recent valid-entity Reading History articles."""
         bsz, hist_len, top_m, dim = hist_top_ent.shape
-        cand_len = sim_matrix.shape[1]
+        valid_top = hist_top_mask * hist_valid.unsqueeze(-1)
         if hist_len <= self.relation_max_hist:
             sel_ent = hist_top_ent.unsqueeze(1).expand(bsz, cand_len, hist_len, top_m, dim)
-            sel_mask = (hist_top_mask * hist_valid.unsqueeze(-1)).unsqueeze(1).expand(
-                bsz, cand_len, hist_len, top_m
-            )
+            sel_mask = valid_top.unsqueeze(1).expand(bsz, cand_len, hist_len, top_m)
             return sel_ent, sel_mask
 
-        # Select half by highest entity affinity + half by recency (rightmost valid items)
+        # Use float32 positions (bf16 only represents exact integers up to 256, while MIND L <= 386)
         p_cap = self.relation_max_hist
-        n_recent = p_cap // 2
-        n_sim = p_cap - n_recent
-
-        # Priority scores for top entity-sim slots (invalid items get -1e4)
-        sim_priority = sim_matrix.masked_fill(~(hist_valid.unsqueeze(1) > 0.5), -1e4)
-        _, sim_idx = torch.topk(sim_priority, k=n_sim, dim=-1)  # (B, K, n_sim)
-
-        # Priority scores for most recent valid items (rightmost index)
-        positions = torch.arange(hist_len, device=hist_top_ent.device, dtype=sim_matrix.dtype)
+        positions = torch.arange(hist_len, device=hist_top_ent.device, dtype=torch.float32)
         rec_priority = positions.unsqueeze(0).expand(bsz, hist_len)
-        rec_priority = rec_priority.masked_fill(~(hist_valid > 0.5), -1e4)
-        _, rec_idx = torch.topk(rec_priority, k=n_recent, dim=-1)  # (B, n_recent)
-        rec_idx_exp = rec_idx.unsqueeze(1).expand(bsz, cand_len, n_recent)
+        rec_priority = rec_priority.masked_fill(~(hist_valid > 0.5), -1e9)
+        _, rec_idx = torch.topk(rec_priority, k=p_cap, dim=-1)  # (B, P), deduplicated unique slots
 
-        chosen_idx = torch.cat([sim_idx, rec_idx_exp], dim=-1)  # (B, K, P)
-        flat_idx = chosen_idx.reshape(bsz, cand_len * p_cap)
+        gather_ent_idx = rec_idx.view(bsz, p_cap, 1, 1).expand(-1, -1, top_m, dim)
+        sel_hist_ent = torch.gather(hist_top_ent, dim=1, index=gather_ent_idx)  # (B, P, M, D)
+        gather_mask_idx = rec_idx.view(bsz, p_cap, 1).expand(-1, -1, top_m)
+        sel_hist_mask = torch.gather(valid_top, dim=1, index=gather_mask_idx)  # (B, P, M)
 
-        gather_ent_idx = flat_idx.view(bsz, cand_len * p_cap, 1, 1).expand(-1, -1, top_m, dim)
-        sel_ent = torch.gather(hist_top_ent, dim=1, index=gather_ent_idx).view(
-            bsz, cand_len, p_cap, top_m, dim
-        )
-        valid_top = hist_top_mask * hist_valid.unsqueeze(-1)
-        gather_mask_idx = flat_idx.view(bsz, cand_len * p_cap, 1).expand(-1, -1, top_m)
-        sel_mask = torch.gather(valid_top, dim=1, index=gather_mask_idx).view(
-            bsz, cand_len, p_cap, top_m
-        )
+        sel_ent = sel_hist_ent.unsqueeze(1).expand(bsz, cand_len, p_cap, top_m, dim)
+        sel_mask = sel_hist_mask.unsqueeze(1).expand(bsz, cand_len, p_cap, top_m)
         return sel_ent, sel_mask
 
     def _compute_relation_score(
@@ -107,7 +98,6 @@ class KGMatcher(nn.Module):
         hist_top_ent: torch.Tensor,
         hist_top_mask: torch.Tensor,
         hist_valid: torch.Tensor,
-        sim_matrix: torch.Tensor,
     ) -> torch.Tensor:
         assert self.rel_proj is not None and self.rel_head is not None
         rel_mat: torch.Tensor = self.rel_mat  # type: ignore[assignment]
@@ -116,7 +106,7 @@ class KGMatcher(nn.Module):
 
         bsz, cand_len, top_m, dim = cand_top_ent.shape
         sel_hist_ent, sel_hist_mask = self._select_history_for_relation(
-            hist_top_ent, hist_top_mask, hist_valid, sim_matrix
+            hist_top_ent, hist_top_mask, hist_valid, cand_len
         )
         p_len = sel_hist_ent.shape[2]
 
@@ -139,13 +129,17 @@ class KGMatcher(nn.Module):
 
             # Pairwise valid mask (C, M, P*M) -> (C, S)
             pair_mask = (c_m.unsqueeze(2) * h_m.unsqueeze(1)).reshape(end - start, -1)
-            any_pair = pair_mask.sum(dim=-1) > 0.5  # (C,)
 
             # Bidirectional displacements: delta_pos = t - h, delta_neg = h - t
             delta_pos = (c_e.unsqueeze(2) - h_e.unsqueeze(1)).reshape(end - start, -1, dim)
+            # Exclude identical-entity zero displacements from 1-hop relation matching
+            nonzero_pair = (delta_pos.norm(dim=-1) > _NONZERO_DISPLACEMENT_EPS).float()
+            rel_pair_mask = pair_mask * nonzero_pair
+            any_pair = rel_pair_mask.sum(dim=-1) > 0.5  # (C,)
+
             delta_neg = -delta_pos
             deltas = torch.cat([delta_pos, delta_neg], dim=1)  # (C, 2S, D)
-            d_mask = torch.cat([pair_mask, pair_mask], dim=1)  # (C, 2S)
+            d_mask = torch.cat([rel_pair_mask, rel_pair_mask], dim=1)  # (C, 2S)
 
             # Cosine similarity with relation bank
             d_norms = deltas.norm(dim=-1, keepdim=True).clamp(min=1e-6)
@@ -243,7 +237,6 @@ class KGMatcher(nn.Module):
                 hist_top_ent=hist_top_ent,
                 hist_top_mask=hist_top_mask,
                 hist_valid=hist_valid,
-                sim_matrix=sim_matrix,
             )
             total_score = total_score + rel_score.to(total_score.dtype)
 

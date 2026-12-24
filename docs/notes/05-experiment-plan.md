@@ -63,9 +63,9 @@ src/
 ├── models/
 │   ├── text_encoder.py     # 支持 frozen_minilm / frozen_adapter(r) / lora_minilm(r) / lora_llm(r)
 │   ├── news_fusion.py      # 文本 + category/subcategory + 门控实体融合
-│   ├── user_encoder.py     # 支持 mean 池化 vs Candidate-Aware Target Attention
+│   ├── reader_encoder.py   # 支持 mean 池化 vs Candidate-Aware Target Attention
 │   ├── kg_matcher.py       # 实体连续相似度/Max + 精确实体重合 + TransE 隐式 1-hop 关系注意力
-│   └── ranker.py           # 统一组合模型 + BCE / Listwise InfoNCE Loss
+│   └── ranker.py           # 统一组合模型 + BCE / 全候选多正例软目标交叉熵 Loss（ADR-0002）
 ├── eval/
 │   ├── metrics.py          # AUC(同分半分) / 多点击MRR / nDCG@5 / nDCG@10 / 确定性哈希破平
 │   └── stats.py            # 分层统计(seen/unseen × 历史桶) + 按读者聚类 2000 次配对 Bootstrap CI
@@ -96,9 +96,9 @@ scripts/
 | `subset_seed` | `20261208` / `20261209` / `20261210` | Problem 3 随机抽样种子 |
 
 ### 1.3 Phase 1 验收门槛（全部通过才进入 Phase 2）
-- [ ] **评测一致性检验**：用 `src/eval/metrics.py` 重算 `archive/baseline/runs/full384/validation_predictions.csv.gz`，4 项指标与已交付结果误差 `< 1e-12`；
-- [ ] **防泄露与边界单元测试**：验证 `val` / `test` 新闻不参与任何标准化或词表拟合、`train.py` 禁读 `test`/`E1`/`E2`、`evaluate.py` 需显式护栏参数、切分与 Problem 3 子集与 baseline 100% ID 一致、`history[-5:]` 截取右端、`.vec` 精确 100 维、`has_ent=0` 时实体/关系输出严格归零、`lora_minilm(r=0)` 与 `frozen_minilm` 等价；
-- [ ] **GPU Smoke Test**：提交 1 次 `bsub` 单卡小作业（10% 数据跑 1 epoch），确认 L20（`bf16`）或 V100S（`fp16`）显存、训练吞吐与离线全新闻缓存验证速度正常，日志与 checkpoint 落盘无误。
+- [x] **评测一致性检验**：用 `src/eval/metrics.py` 重算 `archive/baseline/runs/full384/validation_predictions.csv.gz`，4 项指标与已交付结果误差 `< 1e-12`；
+- [x] **防泄露与边界单元测试**：验证 `val` / `test` 新闻不参与任何标准化或词表拟合、`train.py` 禁读 `test`/`E1`/`E2`、`evaluate.py` 需显式护栏参数、切分与 Problem 3 子集与 baseline 100% ID 一致、`history[-5:]` 截取右端、`.vec` 精确 100 维、`has_ent=0` 时实体/关系输出严格归零、`lora_minilm(r=0)` 与 `frozen_minilm` 等价；
+- [x] **GPU Smoke Test**：提交 1 次 `bsub` 单卡小作业（10% 数据跑 1 epoch），确认 L20（`bf16`）或 V100S（`fp16`）显存、训练吞吐与离线全新闻缓存验证速度正常，日志与 checkpoint 落盘无误（已完成 `frozen_minilm + full KG` 作业 `453944` 与 `lora_minilm` 作业 `453945`）。
 
 ---
 
@@ -161,7 +161,7 @@ scripts/
 ## Phase 4：最终冻结评测（E1 / E2）与交付归档
 
 1. **一次性评测 `E1` 与 `E2`**：在 Problem 1–3 全部结论、模型结构与超参数彻底冻结后，首次加载 `dev/` 数据包（`dev/behaviors.tsv`、`dev/news.tsv`、`dev/entity_embedding.vec`、`dev/relation_embedding.vec`），分别评测：
-   - **`E1`**（14,749 次展示，含 11.91% 开发期老读者 + 88.09% 新读者）；
-   - **`E2`**（14,528 次展示，100% 纯冷启动新读者）。
+   - **`E1`**（14,749 次展示，含 11.91% 开发期 Seen Reader + 88.09% Unseen Reader）；
+   - **`E2`**（14,528 次展示，100% 纯冷启动 Unseen Reader）。
 2. **与事前预期对照**：检验 `E1` 与 `E2` 的差距是否符合我们在 Problem 2.3 中对跨读者泛化的预测。
 3. **产物与复现归档**：整理所有消融总表、分层表、学习曲线图、案例表以及完整可复制粘贴的代码附录，确保报告符合 20 页上限与评分规范。

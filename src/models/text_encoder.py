@@ -8,6 +8,7 @@ from typing import Any
 
 import torch
 import torch.nn.functional as F
+from huggingface_hub import snapshot_download
 from peft import LoraConfig, get_peft_model
 from torch import nn
 from transformers import AutoModel, AutoTokenizer
@@ -87,23 +88,37 @@ class TextEncoder(nn.Module):
             return
 
         # Transformer backbones: lora_minilm (encoder mean-pool) or lora_llm (causal last-token pool)
-        load_kwargs: dict[str, object] = {"local_files_only": local_files_only}
+        resolved_path = model_name_or_path
         is_local_dir = Path(model_name_or_path).exists()
+        if not is_local_dir and local_files_only:
+            # Resolve local HF cache directory upfront so transformers never probes network
+            resolved_path = snapshot_download(
+                repo_id=model_name_or_path,
+                revision=model_revision if backbone == "lora_minilm" else None,
+                local_files_only=True,
+            )
+            is_local_dir = True
+
+        load_kwargs: dict[str, object] = {"local_files_only": local_files_only}
         if not is_local_dir and model_revision is not None and backbone == "lora_minilm":
             load_kwargs["revision"] = model_revision
 
-        self.tokenizer = AutoTokenizer.from_pretrained(model_name_or_path, **load_kwargs)
+        self.tokenizer = AutoTokenizer.from_pretrained(resolved_path, **load_kwargs)
         if backbone == "lora_llm":
             # Left padding ensures last token index -1 is always the final non-pad token
             self.tokenizer.padding_side = "left"
             if self.tokenizer.pad_token is None and self.tokenizer.eos_token is not None:
                 self.tokenizer.pad_token = self.tokenizer.eos_token
 
-        base_model = AutoModel.from_pretrained(model_name_or_path, **load_kwargs)
+        base_model = AutoModel.from_pretrained(resolved_path, **load_kwargs)
         self.output_dim = int(base_model.config.hidden_size)
 
         if gradient_checkpointing and hasattr(base_model, "gradient_checkpointing_enable"):
+            if hasattr(base_model.config, "use_cache"):
+                base_model.config.use_cache = False
             base_model.gradient_checkpointing_enable()
+            if lora_rank > 0 and hasattr(base_model, "enable_input_require_grads"):
+                base_model.enable_input_require_grads()
 
         if lora_rank == 0:
             for p in base_model.parameters():
@@ -140,8 +155,10 @@ class TextEncoder(nn.Module):
         if self.hf_model is None or self.tokenizer is None:
             raise RuntimeError(f"encode_texts is only valid for raw-text backbones, not {self.backbone}")
 
-        chunks: list[torch.Tensor] = []
         n = len(texts)
+        if n == 0:
+            return torch.empty((0, self.output_dim), dtype=torch.float32, device=device)
+        chunks: list[torch.Tensor] = []
         for start in range(0, n, micro_batch_size):
             sub = list(texts[start : start + micro_batch_size])
             encoded = self.tokenizer(
@@ -167,7 +184,7 @@ class TextEncoder(nn.Module):
                 if left_padded:
                     pooled = hidden[:, -1]
                 else:
-                    seq_lens = attn_mask.sum(dim=1) - 1
+                    seq_lens = (attn_mask.sum(dim=1) - 1).clamp(min=0)
                     batch_idx = torch.arange(hidden.shape[0], device=hidden.device)
                     pooled = hidden[batch_idx, seq_lens]
 
@@ -179,12 +196,5 @@ class TextEncoder(nn.Module):
         """Yield trainable parameters belonging to the pretrained backbone (for differential LR)."""
         if self.hf_model is not None:
             for p in self.hf_model.parameters():
-                if p.requires_grad:
-                    yield p
-
-    def adapter_parameters(self) -> Iterator[nn.Parameter]:
-        """Yield trainable parameters belonging to the downstream feature adapter."""
-        if self.adapter is not None:
-            for p in self.adapter.parameters():
                 if p.requires_grad:
                     yield p

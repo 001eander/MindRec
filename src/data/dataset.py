@@ -14,6 +14,8 @@ from torch.utils.data import Dataset
 from src.data.kg_features import NewsKGFeatures, build_news_kg_features
 from src.data.loaders import ENTITY_EMBEDDING_DIM, ImpressionRecord, format_news_text
 
+EXACT_QID_FEAT_DIM = 3
+
 
 def select_history_ids(
     history: Sequence[str],
@@ -75,10 +77,41 @@ class NewsFeatureStore:
     precomputed_embs: np.ndarray  # (N, 384) float32
     cat_ids: np.ndarray  # (N,) int64
     subcat_ids: np.ndarray  # (N,) int64
-    title_log_len_raw: np.ndarray  # (N,) float32
     title_log_len_std: np.ndarray  # (N,) float32
     kg: NewsKGFeatures
     preprocessor: FittedNewsPreprocessor
+
+    def gather_tensors(
+        self,
+        unique_idx_cpu: torch.Tensor,
+        device: torch.device,
+        *,
+        override_text_embs: torch.Tensor | None = None,
+    ) -> dict[str, torch.Tensor]:
+        """Gather unique-news tensors for a batch onto `device`."""
+        idx_np = unique_idx_cpu.numpy()
+        if override_text_embs is not None:
+            text_embs = override_text_embs.to(device, non_blocking=True)
+        else:
+            text_embs = torch.from_numpy(self.precomputed_embs[idx_np]).to(
+                device, non_blocking=True
+            )
+        return {
+            "text_embs": text_embs,
+            "cat_ids": torch.from_numpy(self.cat_ids[idx_np]).to(device, non_blocking=True),
+            "subcat_ids": torch.from_numpy(self.subcat_ids[idx_np]).to(device, non_blocking=True),
+            "title_log_len_std": torch.from_numpy(self.title_log_len_std[idx_np]).to(
+                device, non_blocking=True
+            ),
+            "ent_vecs": torch.from_numpy(self.kg.ent_vecs[idx_np]).to(device, non_blocking=True),
+            "has_ent": torch.from_numpy(self.kg.has_ent[idx_np]).to(device, non_blocking=True),
+            "top_ent_vecs": torch.from_numpy(self.kg.top_ent_vecs[idx_np]).to(
+                device, non_blocking=True
+            ),
+            "top_ent_mask": torch.from_numpy(self.kg.top_ent_mask[idx_np]).to(
+                device, non_blocking=True
+            ),
+        }
 
     @property
     def num_categories(self) -> int:
@@ -170,7 +203,6 @@ class NewsFeatureStore:
             precomputed_embs=aligned_embs,
             cat_ids=cat_ids,
             subcat_ids=subcat_ids,
-            title_log_len_raw=raw_log_lens,
             title_log_len_std=title_log_len_std,
             kg=kg,
             preprocessor=preprocessor,
@@ -205,11 +237,14 @@ class ImpressionDataset(Dataset[PreparedImpression]):
         train_max_negatives: int | None = None,
         seed: int = 20261208,
     ) -> None:
+        if train_max_negatives is not None and train_max_negatives <= 0:
+            raise ValueError(f"train_max_negatives must be >= 1 or None, got {train_max_negatives}")
         self.store = store
         self.history_mode = history_mode
         self.max_history_len = max_history_len
         self.train_max_negatives = train_max_negatives
-        self._rng = np.random.default_rng(seed)
+        self._seed = seed
+        self._sample_step = 0
 
         idx_map = store.news_id_to_idx
         prepared: list[PreparedImpression] = []
@@ -220,16 +255,21 @@ class ImpressionDataset(Dataset[PreparedImpression]):
                 history_mode=history_mode,
                 max_history_len=max_history_len,
             )
-            last5_hist = select_history_ids(rec.history, idx_map, history_mode="last5")
+            last5_cap = 5 if max_history_len is None else min(5, max_history_len)
+            last5_hist = select_history_ids(
+                rec.history, idx_map, history_mode="full", max_history_len=last5_cap
+            )
             hist_idx = tuple(idx_map[nid] for nid in selected_hist)
             last5_idx = tuple(idx_map[nid] for nid in last5_hist)
-            cand_idx = tuple(idx_map[nid] for nid in rec.candidate_ids if nid in idx_map)
-            cand_ids = tuple(nid for nid in rec.candidate_ids if nid in idx_map)
-            labels = tuple(
-                lbl for nid, lbl in zip(rec.candidate_ids, rec.labels) if nid in idx_map
-            )
-            if not cand_idx:
-                continue
+            missing_cands = [nid for nid in rec.candidate_ids if nid not in idx_map]
+            if missing_cands:
+                raise KeyError(
+                    f"Impression {rec.impression_key} contains candidate news missing from store: "
+                    f"{missing_cands[:5]}"
+                )
+            cand_idx = tuple(idx_map[nid] for nid in rec.candidate_ids)
+            cand_ids = rec.candidate_ids
+            labels = rec.labels
             prepared.append(
                 PreparedImpression(
                     impression_id=rec.impression_id,
@@ -245,6 +285,14 @@ class ImpressionDataset(Dataset[PreparedImpression]):
             )
         self._items = prepared
 
+    def unique_news_indices(self) -> list[int]:
+        """Return sorted unique global news indices referenced across all impressions."""
+        seen: set[int] = set()
+        for item in self._items:
+            seen.update(item.history_indices)
+            seen.update(item.candidate_indices)
+        return sorted(seen)
+
     def __len__(self) -> int:
         return len(self._items)
 
@@ -258,7 +306,10 @@ class ImpressionDataset(Dataset[PreparedImpression]):
         if len(neg_positions) <= self.train_max_negatives:
             return item
 
-        chosen_negs = self._rng.choice(
+        # Worker-safe per-draw RNG seeded from (seed, index, draw counter)
+        self._sample_step += 1
+        rng = np.random.default_rng((self._seed, index, self._sample_step))
+        chosen_negs = rng.choice(
             neg_positions, size=self.train_max_negatives, replace=False
         ).tolist()
         keep = sorted(pos_positions + chosen_negs)
@@ -304,7 +355,7 @@ class UniqueNewsCollator:
         cand_local = np.zeros((bsz, max_cand), dtype=np.int64)
         cand_mask = np.zeros((bsz, max_cand), dtype=np.bool_)
         labels = np.zeros((bsz, max_cand), dtype=np.float32)
-        exact_qid_feats = np.zeros((bsz, max_cand, 3), dtype=np.float32)
+        exact_qid_feats = np.zeros((bsz, max_cand, EXACT_QID_FEAT_DIM), dtype=np.float32)
 
         qids_table = self.store.kg.wikidata_ids
 

@@ -15,7 +15,7 @@ from src.data.loaders import (
     load_news,
     load_vec_embeddings,
 )
-from src.data.splits import build_development_splits, build_problem3_subsets
+from src.data.splits import build_development_splits, build_problem3_subsets, save_manifests
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = REPO_ROOT / "data"
@@ -96,6 +96,15 @@ def test_data_isolation_guardrails_block_test_and_final_holdouts() -> None:
         load_news(DATA_DIR, source="dev")
     with pytest.raises(DataIsolationError):
         load_behaviors(DATA_DIR, impression_ids={"1"}, source="dev")
+    with pytest.raises(DataIsolationError):
+        load_vec_embeddings(DATA_DIR / "MINDsmall" / "dev" / "entity_embedding.vec")
+
+
+def test_save_manifests_writes_all_files(tmp_path: Path) -> None:
+    written = save_manifests(DATA_DIR, tmp_path)
+    assert set(written.keys()) == {"train", "val", "test", "problem3_subsets"}
+    for path in written.values():
+        assert path.exists() and path.stat().st_size > 0
 
 
 def test_news_loader_quote_none_and_vec_exact_100_dims() -> None:

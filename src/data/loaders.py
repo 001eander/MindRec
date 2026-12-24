@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import csv
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
 
 import numpy as np
 import pandas as pd
@@ -20,14 +20,6 @@ NEWS_COLUMNS: tuple[str, ...] = (
     "url",
     "title_entities",
     "abstract_entities",
-)
-
-BEHAVIOR_COLUMNS: tuple[str, ...] = (
-    "impression_id",
-    "user_id",
-    "time",
-    "history",
-    "impressions",
 )
 
 ENTITY_EMBEDDING_DIM = 100
@@ -116,7 +108,7 @@ def parse_entities_json(raw: str) -> list[dict[str, object]]:
         return []
     parsed = json.loads(raw)
     if not isinstance(parsed, list):
-        raise ValueError(f"Expected JSON list for entity field, got {type(parsed).__name__}")
+        raise TypeError(f"Expected JSON list for entity field, got {type(parsed).__name__}")
     return parsed
 
 
@@ -204,7 +196,8 @@ def load_vec_embeddings(
 ) -> dict[str, np.ndarray]:
     """Load MIND `.vec` TransE embeddings, stripping trailing tabs and verifying exact dimension."""
     path = Path(vec_path)
-    if "MINDsmall/dev/" in path.as_posix() and not allow_final_holdout:
+    resolved_posix = path.resolve().as_posix()
+    if ("MINDsmall/dev/" in resolved_posix or "/dev/" in path.as_posix()) and not allow_final_holdout:
         raise DataIsolationError(
             "Reading `dev/*.vec` is blocked before Phase 4. Pass allow_final_holdout=True in Phase 4."
         )

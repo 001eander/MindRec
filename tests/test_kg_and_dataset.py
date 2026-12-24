@@ -133,6 +133,18 @@ def test_news_store_fit_only_on_train_vocab_and_unique_collator_overlap() -> Non
     assert store.cat_ids[idx_n3] == 0  # UNK because N3 was excluded from train_news_ids
     assert store.subcat_ids[idx_n3] == 0
 
+    # Verify title_len_mean and title_len_std are computed strictly from train_news_ids (N1, N2)
+    expected_train_lens = np.asarray([np.log1p(5), np.log1p(3)], dtype=np.float32)
+    assert store.preprocessor.title_len_mean == pytest.approx(float(expected_train_lens.mean()), abs=1e-6)
+    assert store.preprocessor.title_len_std == pytest.approx(float(expected_train_lens.std()), abs=1e-6)
+
+    # Validation: invalid train_max_negatives and missing candidate IDs must fail loudly
+    with pytest.raises(ValueError):
+        ImpressionDataset([], store, train_max_negatives=0)
+    bad_rec = ImpressionRecord("train", "99", "U9", "11/09/2019 9:00:00 AM", (), ("N_MISSING",), (1,))
+    with pytest.raises(KeyError):
+        ImpressionDataset([bad_rec], store)
+
     records = [
         ImpressionRecord("train", "1", "U1", "11/09/2019 9:00:00 AM", ("N1", "N2"), ("N3", "N2"), (1, 0)),
         ImpressionRecord("train", "2", "U2", "11/09/2019 9:05:00 AM", (), ("N1", "N3"), (0, 1)),

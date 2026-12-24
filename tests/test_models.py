@@ -5,19 +5,21 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
+import pytest
 import torch
 
+from src.config import ExperimentConfig
 from src.data.loaders import format_news_text, load_news, load_news_embeddings
 from src.models.kg_matcher import KGMatcher
 from src.models.news_fusion import NewsFusion
 from src.models.ranker import NewsRanker, RankerConfig, compute_ranking_loss
+from src.models.reader_encoder import ReaderEncoder
 from src.models.text_encoder import (
     MINILM_MODEL_NAME,
     MINILM_REVISION,
     TextEncoder,
     compute_minilm_lora_param_count,
 )
-from src.models.user_encoder import UserEncoder
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = REPO_ROOT / "data"
@@ -47,12 +49,20 @@ def test_lora_minilm_rank_zero_matches_precomputed_news_embeddings() -> None:
     assert float((actual - expected).abs().max().item()) < 5e-4
 
 
-def test_adapter_minilm_parameter_count_matches_lora_rank() -> None:
-    for rank in (4, 8, 16):
-        lora_params = compute_minilm_lora_param_count(rank)
+def test_adapter_minilm_parameter_count_matches_live_lora_minilm() -> None:
+    for rank in (4, 8):
+        lora_enc = TextEncoder(
+            backbone="lora_minilm",
+            lora_rank=rank,
+            model_name_or_path=MINILM_MODEL_NAME,
+            model_revision=MINILM_REVISION,
+            local_files_only=True,
+        )
+        lora_params = sum(p.numel() for p in lora_enc.parameters() if p.requires_grad)
+        assert lora_params == compute_minilm_lora_param_count(rank)
         adapter_enc = TextEncoder(backbone="adapter_minilm", lora_rank=rank)
         adapter_params = sum(p.numel() for p in adapter_enc.parameters() if p.requires_grad)
-        assert abs(adapter_params - lora_params) <= 2 * 384  # within 1 bottleneck unit
+        assert adapter_params == lora_params
 
 
 def test_news_fusion_and_kg_matcher_strict_zero_when_has_ent_is_zero() -> None:
@@ -125,10 +135,36 @@ def test_news_fusion_and_kg_matcher_strict_zero_when_has_ent_is_zero() -> None:
     assert kg_scores[1, 0].item() == 0.0
     assert kg_scores[1, 1].item() == 0.0
 
+    # Relation buffers must be non-persistent so Phase 4 dev/relation_embedding.vec isn't overwritten
+    state_keys = set(matcher.state_dict().keys())
+    assert "rel_mat" not in state_keys
+    assert "rel_norm" not in state_keys
+    assert "rel_sq" not in state_keys
 
-def test_user_encoder_empty_history_outputs_zero_without_nan() -> None:
+    # Identical-entity zero displacement must be masked out of 1-hop TransE relation branch
+    rel_only = KGMatcher(use_entity=False, use_relation=True, relation_matrix=rel_mat, relation_proj_dim=8)
+    rel_only.eval()
+    same_ent = torch.ones(1, 1, 1, 100)
+    same_mask = torch.ones(1, 1, 1)
+    with torch.no_grad():
+        rel_same = rel_only(
+            hist_ent=torch.ones(1, 1, 100),
+            hist_has_ent=torch.ones(1, 1),
+            hist_mask=torch.ones(1, 1, dtype=torch.bool),
+            cand_ent=torch.ones(1, 1, 100),
+            cand_has_ent=torch.ones(1, 1),
+            exact_qid_feats=torch.zeros(1, 1, 3),
+            hist_top_ent=same_ent,
+            hist_top_mask=same_mask,
+            cand_top_ent=same_ent,
+            cand_top_mask=same_mask,
+        )
+    assert rel_same.item() == 0.0
+
+
+def test_reader_encoder_empty_history_outputs_zero_without_nan() -> None:
     for agg in ("mean", "target_attention"):
-        enc = UserEncoder(d_model=64, history_agg=agg, num_heads=4)
+        enc = ReaderEncoder(d_model=64, history_agg=agg, num_heads=4)
         hist = torch.randn(2, 4, 64)
         cand = torch.randn(2, 3, 64)
         mask = torch.tensor([[True, True, False, False], [False, False, False, False]])
@@ -136,6 +172,15 @@ def test_user_encoder_empty_history_outputs_zero_without_nan() -> None:
         assert out.shape == (2, 3, 64)
         assert torch.isfinite(out).all()
         assert torch.allclose(out[1], torch.zeros_like(out[1]), atol=0.0)
+
+
+def test_config_rejects_unknown_keys_and_invalid_linear_combinations() -> None:
+    with pytest.raises(ValueError, match="Unknown top-level config keys"):
+        ExperimentConfig.from_dict({"lora_rank": 8})
+    with pytest.raises(ValueError, match="Unknown model config keys"):
+        RankerConfig.from_dict({"weight_decay": 0.01})
+    with pytest.raises(ValueError, match="linear_interaction"):
+        NewsRanker(RankerConfig(scorer_type="linear_interaction", history_agg="mean", use_entity=True))
 
 
 def test_ranker_forward_backward_and_multi_positive_listwise_loss() -> None:
@@ -191,7 +236,6 @@ def test_ranker_forward_backward_and_multi_positive_listwise_loss() -> None:
             history_local_idx=hist_local,
             history_mask=hist_mask,
             cand_local_idx=cand_local,
-            cand_mask=cand_mask,
             exact_qid_feats=exact_qid,
         )
         assert scores.shape == (B, K)
