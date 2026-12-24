@@ -41,7 +41,7 @@ def impression_metrics(
         starts = np.r_[0, np.flatnonzero(np.diff(ss)) + 1]
         ends = np.r_[starts[1:], len(y)]
         rank_sum = sum(
-            float(yy[a:b].sum()) * (a + 1 + b) / 2.0 for a, b in zip(starts, ends)
+            float(yy[a:b].sum()) * (a + 1 + b) / 2.0 for a, b in zip(starts, ends, strict=True)
         )
         auc = (rank_sum - pos * (pos + 1) / 2.0) / (pos * neg)
 

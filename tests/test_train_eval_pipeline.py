@@ -17,6 +17,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = REPO_ROOT / "data"
 
 
+@pytest.mark.slow
 def test_train_and_reload_evaluate_tiny_subset_with_guardrails(tmp_path: Path) -> None:
     cfg = ExperimentConfig(
         exp_name="unit_tiny_run",

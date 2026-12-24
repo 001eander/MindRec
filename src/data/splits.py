@@ -11,9 +11,7 @@ import pandas as pd
 
 from src.data.loaders import load_sample_split
 
-TRAIN_DATES: frozenset[str] = frozenset(
-    {"2019-11-09", "2019-11-10", "2019-11-11", "2019-11-12"}
-)
+TRAIN_DATES: frozenset[str] = frozenset({"2019-11-09", "2019-11-10", "2019-11-11", "2019-11-12"})
 VAL_DATE = "2019-11-13"
 TEST_DATE = "2019-11-14"
 
@@ -101,10 +99,7 @@ def nested_impression_subsets(
     if any(not (0.0 < f <= 1.0) for f in fractions):
         raise ValueError("Fractions must lie in (0, 1]")
     perm = np.random.default_rng(seed).permutation(len(ids))
-    return {
-        float(f): {ids[int(i)] for i in perm[: max(1, int(len(ids) * f))]}
-        for f in fractions
-    }
+    return {float(f): {ids[int(i)] for i in perm[: max(1, int(len(ids) * f))]} for f in fractions}
 
 
 def build_problem3_subsets(
@@ -155,7 +150,9 @@ def save_manifests(data_dir: Path | str, output_dir: Path | str) -> dict[str, Pa
 def main() -> None:
     import argparse
 
-    parser = argparse.ArgumentParser(description="Generate and persist development split manifests.")
+    parser = argparse.ArgumentParser(
+        description="Generate and persist development split manifests."
+    )
     parser.add_argument("--data-dir", type=str, default="data")
     parser.add_argument("--output-dir", type=str, default="data/manifests")
     args = parser.parse_args()

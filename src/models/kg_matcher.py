@@ -45,7 +45,11 @@ class KGMatcher(nn.Module):
         self.rel_proj: nn.Linear | None = None
         self.rel_head: nn.Linear | None = None
         if use_relation:
-            if relation_matrix is None or relation_matrix.ndim != 2 or relation_matrix.shape[1] != entity_dim:
+            if (
+                relation_matrix is None
+                or relation_matrix.ndim != 2
+                or relation_matrix.shape[1] != entity_dim
+            ):
                 raise ValueError(
                     f"use_relation=True requires relation_matrix of shape (R, {entity_dim})"
                 )

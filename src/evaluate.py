@@ -39,9 +39,7 @@ def _load_split_records(
     allow_final_holdout: bool = False,
 ) -> tuple[str, list[ImpressionRecord]]:
     """Load ImpressionRecords for `val`, `test`, `E1`, or `E2` under strict isolation guardrails."""
-    assert_split_allowed(
-        split, allow_test=allow_test, allow_final_holdout=allow_final_holdout
-    )
+    assert_split_allowed(split, allow_test=allow_test, allow_final_holdout=allow_final_holdout)
     if split in {"train", "val", "test"}:
         splits = build_development_splits(data_dir)
         ids = set(splits[split]["impression_id"].tolist())
@@ -140,9 +138,7 @@ def evaluate_checkpoint(
     max_impressions: int | None = None,
 ) -> dict[str, Any]:
     """Reload a saved checkpoint and evaluate on `val`, `test`, `E1`, or `E2`."""
-    assert_split_allowed(
-        split, allow_test=allow_test, allow_final_holdout=allow_final_holdout
-    )
+    assert_split_allowed(split, allow_test=allow_test, allow_final_holdout=allow_final_holdout)
     ckpt_file = Path(checkpoint_path)
     ckpt = torch.load(ckpt_file, map_location="cpu", weights_only=False)
     cfg = ExperimentConfig.from_dict(ckpt["config"])
@@ -239,9 +235,7 @@ def evaluate_checkpoint(
         (out_dir / f"{split}_metrics.json").write_text(
             json.dumps(summary, indent=2), encoding="utf-8"
         )
-        pd.DataFrame(imp_rows).to_csv(
-            out_dir / f"{split}_impression_metrics.csv", index=False
-        )
+        pd.DataFrame(imp_rows).to_csv(out_dir / f"{split}_impression_metrics.csv", index=False)
         if save_predictions and pred_rows:
             save_predictions_gz(out_dir / f"{split}_predictions.csv.gz", pred_rows)
         if export_cases > 0 and pred_rows:

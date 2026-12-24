@@ -256,7 +256,9 @@ def evaluate_dataset(
     encode_micro_batch_size: int = 128,
     collect_predictions: bool = False,
     tie_seed: int = 20261208,
-) -> tuple[dict[str, float], dict[str, dict[str, float | int]], list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[
+    dict[str, float], dict[str, dict[str, float | int]], list[dict[str, Any]], list[dict[str, Any]]
+]:
     """Evaluate a dataset using offline full-news cache and return overall, stratified, per-impression, and optional predictions."""
     model.eval()
     text_cache = build_offline_text_cache(
@@ -324,7 +326,7 @@ def evaluate_dataset(
                 }
             )
             if collect_predictions:
-                for cid, lbl, sc in zip(cids, y_vec.tolist(), s_vec.tolist()):
+                for cid, lbl, sc in zip(cids, y_vec.tolist(), s_vec.tolist(), strict=True):
                     pred_rows.append(
                         {
                             "source": src_name,
@@ -441,7 +443,9 @@ def run_training(
 
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=_lr_lambda)
     use_amp = device.type == "cuda" and amp_dtype != torch.float32
-    scaler = torch.amp.GradScaler("cuda", enabled=(device.type == "cuda" and amp_dtype == torch.float16))
+    scaler = torch.amp.GradScaler(
+        "cuda", enabled=(device.type == "cuda" and amp_dtype == torch.float16)
+    )
 
     # Save resolved config + metadata upfront
     resolved_payload = cfg.to_dict()

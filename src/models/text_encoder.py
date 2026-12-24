@@ -153,7 +153,9 @@ class TextEncoder(nn.Module):
     ) -> torch.Tensor:
         """Encode plain news texts (`title + ' ' + abstract`) into L2-normalized vectors."""
         if self.hf_model is None or self.tokenizer is None:
-            raise RuntimeError(f"encode_texts is only valid for raw-text backbones, not {self.backbone}")
+            raise RuntimeError(
+                f"encode_texts is only valid for raw-text backbones, not {self.backbone}"
+            )
 
         n = len(texts)
         if n == 0:

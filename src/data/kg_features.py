@@ -53,10 +53,7 @@ def _extract_ranked_entities(
             if prev is None or (is_title, conf) > (prev[1], prev[2]):
                 best_per_qid[qid_obj] = (weight, is_title, conf)
 
-    ranked = [
-        (qid, w, is_t, c)
-        for qid, (w, is_t, c) in best_per_qid.items()
-    ]
+    ranked = [(qid, w, is_t, c) for qid, (w, is_t, c) in best_per_qid.items()]
     # Prioritize title entities first, then confidence descending, then qid for determinism
     ranked.sort(key=lambda item: (-item[2], -item[3], item[0]))
     return ranked, frozenset(all_qids)

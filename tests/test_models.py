@@ -25,10 +25,13 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = REPO_ROOT / "data"
 
 
+@pytest.mark.slow
 def test_lora_minilm_rank_zero_matches_precomputed_news_embeddings() -> None:
     news_df = load_news(DATA_DIR, source="train").head(6)
     news_to_row, pre_embs = load_news_embeddings(DATA_DIR)
-    texts = [format_news_text(t, a) for t, a in zip(news_df["title"], news_df["abstract"])]
+    texts = [
+        format_news_text(t, a) for t, a in zip(news_df["title"], news_df["abstract"], strict=True)
+    ]
     expected = torch.from_numpy(
         np.stack([pre_embs[nid] for nid in [news_to_row[n] for n in news_df["news_id"]]], axis=0)
     )
@@ -49,6 +52,7 @@ def test_lora_minilm_rank_zero_matches_precomputed_news_embeddings() -> None:
     assert float((actual - expected).abs().max().item()) < 5e-4
 
 
+@pytest.mark.slow
 def test_adapter_minilm_parameter_count_matches_live_lora_minilm() -> None:
     for rank in (4, 8):
         lora_enc = TextEncoder(
@@ -113,7 +117,9 @@ def test_news_fusion_and_kg_matcher_strict_zero_when_has_ent_is_zero() -> None:
     exact_qid = torch.zeros(B, K, 3)
 
     hist_top = torch.randn(B, L, M, D)
-    hist_top_mask = torch.tensor([[[1.0, 0.0], [0.0, 0.0], [0.0, 0.0]], [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]]])
+    hist_top_mask = torch.tensor(
+        [[[1.0, 0.0], [0.0, 0.0], [0.0, 0.0]], [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]]]
+    )
     cand_top = torch.randn(B, K, M, D)
     cand_top_mask = torch.tensor([[[1.0, 1.0], [0.0, 0.0]], [[1.0, 0.0], [1.0, 0.0]]])
 
@@ -142,7 +148,9 @@ def test_news_fusion_and_kg_matcher_strict_zero_when_has_ent_is_zero() -> None:
     assert "rel_sq" not in state_keys
 
     # Identical-entity zero displacement must be masked out of 1-hop TransE relation branch
-    rel_only = KGMatcher(use_entity=False, use_relation=True, relation_matrix=rel_mat, relation_proj_dim=8)
+    rel_only = KGMatcher(
+        use_entity=False, use_relation=True, relation_matrix=rel_mat, relation_proj_dim=8
+    )
     rel_only.eval()
     same_ent = torch.ones(1, 1, 1, 100)
     same_mask = torch.ones(1, 1, 1)
@@ -180,7 +188,9 @@ def test_config_rejects_unknown_keys_and_invalid_linear_combinations() -> None:
     with pytest.raises(ValueError, match="Unknown model config keys"):
         RankerConfig.from_dict({"weight_decay": 0.01})
     with pytest.raises(ValueError, match="linear_interaction"):
-        NewsRanker(RankerConfig(scorer_type="linear_interaction", history_agg="mean", use_entity=True))
+        NewsRanker(
+            RankerConfig(scorer_type="linear_interaction", history_agg="mean", use_entity=True)
+        )
 
 
 def test_ranker_forward_backward_and_multi_positive_listwise_loss() -> None:

@@ -30,6 +30,7 @@ def _read_baseline_ids(path: Path) -> list[str]:
         return [row["impression_id"] for row in csv.DictReader(f)]
 
 
+@pytest.mark.slow
 def test_development_splits_match_baseline_manifests_exactly() -> None:
     splits = build_development_splits(DATA_DIR)
 
@@ -47,6 +48,7 @@ def test_development_splits_match_baseline_manifests_exactly() -> None:
     assert len(splits["test"]) == 6049
 
 
+@pytest.mark.slow
 def test_problem3_nested_subsets_match_baseline_and_are_strictly_nested() -> None:
     splits = build_development_splits(DATA_DIR)
     train_ids = splits["train"]["impression_id"].tolist()
@@ -100,6 +102,7 @@ def test_data_isolation_guardrails_block_test_and_final_holdouts() -> None:
         load_vec_embeddings(DATA_DIR / "MINDsmall" / "dev" / "entity_embedding.vec")
 
 
+@pytest.mark.slow
 def test_save_manifests_writes_all_files(tmp_path: Path) -> None:
     written = save_manifests(DATA_DIR, tmp_path)
     assert set(written.keys()) == {"train", "val", "test", "problem3_subsets"}
@@ -107,6 +110,7 @@ def test_save_manifests_writes_all_files(tmp_path: Path) -> None:
         assert path.exists() and path.stat().st_size > 0
 
 
+@pytest.mark.slow
 def test_news_loader_quote_none_and_vec_exact_100_dims() -> None:
     news_df = load_news(DATA_DIR, source="train")
     assert len(news_df) == 51282

@@ -129,9 +129,7 @@ class NewsRanker(nn.Module):
                     "support use_subcat/use_entity/use_relation; switch to 'neural_biencoder'."
                 )
             if config.history_agg != "mean":
-                raise ValueError(
-                    "scorer_type='linear_interaction' requires history_agg='mean'."
-                )
+                raise ValueError("scorer_type='linear_interaction' requires history_agg='mean'.")
             # Exact baseline feature space: [e, h * e, onehot(cat), title_log_len_std]
             linear_in = 2 * text_dim + config.num_categories + 1
             self.linear_head = nn.Linear(linear_in, 1)
@@ -202,9 +200,9 @@ class NewsRanker(nn.Module):
         h_exp = h_norm.unsqueeze(1).expand_as(cand_e)
         interaction = cand_e * h_exp
 
-        cand_cat = F.one_hot(
-            cat_ids[cand_local_idx], num_classes=self.config.num_categories
-        ).to(cand_e.dtype)
+        cand_cat = F.one_hot(cat_ids[cand_local_idx], num_classes=self.config.num_categories).to(
+            cand_e.dtype
+        )
         cand_len = title_log_len_std[cand_local_idx].unsqueeze(-1).to(cand_e.dtype)
         return torch.cat([cand_e, interaction, cand_cat, cand_len], dim=-1)
 

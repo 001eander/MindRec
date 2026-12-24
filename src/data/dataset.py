@@ -140,10 +140,8 @@ class NewsFeatureStore:
 
         titles = df["title"].tolist()
         abstracts = df["abstract"].tolist()
-        texts = tuple(format_news_text(t, a) for t, a in zip(titles, abstracts))
-        raw_log_lens = np.asarray(
-            [np.log1p(len(t.split())) for t in titles], dtype=np.float32
-        )
+        texts = tuple(format_news_text(t, a) for t, a in zip(titles, abstracts, strict=True))
+        raw_log_lens = np.asarray([np.log1p(len(t.split())) for t in titles], dtype=np.float32)
 
         if fitted_preprocessor is None:
             if train_news_ids is None:
@@ -370,7 +368,7 @@ class UniqueNewsCollator:
             for g_idx in item.last5_indices:
                 last5_qids.update(qids_table[g_idx])
 
-            for k, (g_idx, lbl) in enumerate(zip(item.candidate_indices, item.labels)):
+            for k, (g_idx, lbl) in enumerate(zip(item.candidate_indices, item.labels, strict=True)):
                 cand_local[b, k] = _local(g_idx)
                 cand_mask[b, k] = True
                 labels[b, k] = float(lbl)

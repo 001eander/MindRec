@@ -179,7 +179,7 @@ def load_news_embeddings(data_dir: Path | str) -> tuple[dict[str, int], np.ndarr
         sep="\t",
         dtype={"row": int, "news_id": str, "text_sha256": str},
     )
-    news_to_row = dict(zip(index_df["news_id"].tolist(), index_df["row"].tolist()))
+    news_to_row = dict(zip(index_df["news_id"].tolist(), index_df["row"].tolist(), strict=True))
     embeddings = np.load(emb_dir / "news_embedding.npy").astype(np.float32, copy=False)
     if embeddings.ndim != 2 or embeddings.shape[1] != NEWS_EMBEDDING_DIM:
         raise ValueError(
@@ -197,7 +197,9 @@ def load_vec_embeddings(
     """Load MIND `.vec` TransE embeddings, stripping trailing tabs and verifying exact dimension."""
     path = Path(vec_path)
     resolved_posix = path.resolve().as_posix()
-    if ("MINDsmall/dev/" in resolved_posix or "/dev/" in path.as_posix()) and not allow_final_holdout:
+    if (
+        "MINDsmall/dev/" in resolved_posix or "/dev/" in path.as_posix()
+    ) and not allow_final_holdout:
         raise DataIsolationError(
             "Reading `dev/*.vec` is blocked before Phase 4. Pass allow_final_holdout=True in Phase 4."
         )

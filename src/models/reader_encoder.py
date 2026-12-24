@@ -72,9 +72,21 @@ class ReaderEncoder(nn.Module):
         )
 
         # Multi-head scaled dot-product attention: Query = candidate (K), Key/Value = history (L)
-        q = self.q_proj(cand_embs).view(bsz, cand_len, self.num_heads, self.head_dim).transpose(1, 2)
-        k = self.k_proj(hist_embs).view(bsz, hist_len, self.num_heads, self.head_dim).transpose(1, 2)
-        v = self.v_proj(hist_embs).view(bsz, hist_len, self.num_heads, self.head_dim).transpose(1, 2)
+        q = (
+            self.q_proj(cand_embs)
+            .view(bsz, cand_len, self.num_heads, self.head_dim)
+            .transpose(1, 2)
+        )
+        k = (
+            self.k_proj(hist_embs)
+            .view(bsz, hist_len, self.num_heads, self.head_dim)
+            .transpose(1, 2)
+        )
+        v = (
+            self.v_proj(hist_embs)
+            .view(bsz, hist_len, self.num_heads, self.head_dim)
+            .transpose(1, 2)
+        )
 
         scores = torch.matmul(q, k.transpose(-2, -1)) / math.sqrt(self.head_dim)  # (B, H, K, L)
         valid_mask = history_mask.view(bsz, 1, 1, hist_len)

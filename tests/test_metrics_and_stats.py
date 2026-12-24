@@ -16,6 +16,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 BASELINE_RUN_DIR = REPO_ROOT / "archive" / "baseline" / "runs" / "full384"
 
 
+@pytest.mark.slow
 def test_metrics_match_baseline_validation_predictions_within_1e_12() -> None:
     expected: dict[str, dict[str, float]] = {}
     with (BASELINE_RUN_DIR / "validation_results.csv").open("r", encoding="utf-8-sig") as f:
@@ -84,7 +85,9 @@ def test_impression_metrics_ties_and_multi_click_mrr() -> None:
     assert m1["ndcg10"] == pytest.approx(m2["ndcg10"])
 
     # Multi-click MRR averages reciprocal ranks of ALL positives: ranks 1 and 3 -> (1 + 1/3)/2 = 2/3
-    m_multi = impression_metrics([1, 0, 1, 0], [4.0, 3.0, 2.0, 1.0], ["A", "B", "C", "D"], "train:1")
+    m_multi = impression_metrics(
+        [1, 0, 1, 0], [4.0, 3.0, 2.0, 1.0], ["A", "B", "C", "D"], "train:1"
+    )
     assert m_multi["mrr"] == pytest.approx((1.0 + 1.0 / 3.0) / 2.0)
 
 
@@ -100,9 +103,30 @@ def test_paired_bootstrap_and_stratified_metrics() -> None:
     assert ci["resampling_units"] == 3
 
     rows = [
-        {"auc": 0.7, "mrr": 0.4, "ndcg5": 0.4, "ndcg10": 0.5, "seen_user_train": 1, "history_bucket": "empty"},
-        {"auc": 0.8, "mrr": 0.5, "ndcg5": 0.5, "ndcg10": 0.6, "seen_user_train": 0, "history_bucket": "short_1_5"},
-        {"auc": 0.9, "mrr": 0.6, "ndcg5": 0.6, "ndcg10": 0.7, "seen_user_train": 1, "history_bucket": "long_6_plus"},
+        {
+            "auc": 0.7,
+            "mrr": 0.4,
+            "ndcg5": 0.4,
+            "ndcg10": 0.5,
+            "seen_user_train": 1,
+            "history_bucket": "empty",
+        },
+        {
+            "auc": 0.8,
+            "mrr": 0.5,
+            "ndcg5": 0.5,
+            "ndcg10": 0.6,
+            "seen_user_train": 0,
+            "history_bucket": "short_1_5",
+        },
+        {
+            "auc": 0.9,
+            "mrr": 0.6,
+            "ndcg5": 0.6,
+            "ndcg10": 0.7,
+            "seen_user_train": 1,
+            "history_bucket": "long_6_plus",
+        },
     ]
     strata = compute_stratified_metrics(rows)
     assert strata["seen_1"]["impressions"] == 2

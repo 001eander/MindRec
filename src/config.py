@@ -58,8 +58,7 @@ class ExperimentConfig:
         unknown = sorted(k for k in data if k not in cls.__dataclass_fields__)
         if unknown:
             raise ValueError(
-                f"Unknown top-level config keys: {unknown}. "
-                "Model switches belong under `model.*`."
+                f"Unknown top-level config keys: {unknown}. Model switches belong under `model.*`."
             )
         return cls(**data, model=RankerConfig.from_dict(model_dict))
 
