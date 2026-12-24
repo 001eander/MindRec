@@ -1,7 +1,7 @@
-data/
-runs/
-logs/
-models_cache/
+/data/
+/runs/
+/logs/
+/models_cache/
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
