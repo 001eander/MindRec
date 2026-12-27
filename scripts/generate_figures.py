@@ -272,7 +272,7 @@ def make_fig3_phase3_learning_curves() -> None:
     lora = [
         stats(["p3_lora_unadj_f15_s08", "p3_lora_unadj_f15_s09", "p3_lora_unadj_f15_s10"]),
         stats(["p3_lora_unadj_f35_s08", "p3_lora_unadj_f35_s09", "p3_lora_unadj_f35_s10"]),
-        stats(["m6_lora_ent_r8", "p3_lora_f100_s09", "p3_lora_f100_s10"]),
+        stats(["p3_lora_f100_s08", "p3_lora_f100_s09", "p3_lora_f100_s10"]),
     ]
     adj_frozen_15 = stats(
         ["p3_adj_frozen_ent_f15_s08", "p3_adj_frozen_ent_f15_s09", "p3_adj_frozen_ent_f15_s10"]
