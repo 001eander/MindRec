@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -9,6 +10,8 @@ from typing import Any
 import yaml
 
 from src.models.ranker import RankerConfig
+
+_SCI_FLOAT_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)[eE][+-]?\d+$")
 
 
 @dataclass
@@ -86,7 +89,10 @@ def apply_dotted_overrides(raw: dict[str, Any], overrides: list[str]) -> dict[st
             if key not in cursor or not isinstance(cursor[key], dict):
                 cursor[key] = {}
             cursor = cursor[key]
-        cursor[keys[-1]] = yaml.safe_load(val_str.strip())
+        parsed = yaml.safe_load(val_str.strip())
+        if isinstance(parsed, str) and _SCI_FLOAT_RE.match(parsed):
+            parsed = float(parsed)
+        cursor[keys[-1]] = parsed
     return out
 
 

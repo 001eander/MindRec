@@ -99,6 +99,30 @@ def test_news_fusion_and_kg_matcher_strict_zero_when_has_ent_is_zero() -> None:
     assert torch.allclose(out_a[1], out_b[1], atol=0.0)
     assert torch.allclose(out_a[3], out_b[3], atol=0.0)
 
+
+def test_news_fusion_balanced_initial_scales() -> None:
+    torch.manual_seed(0)
+    fusion = NewsFusion(
+        text_dim=384,
+        d_model=256,
+        num_categories=18,
+        num_subcategories=265,
+        use_subcat=True,
+        use_entity=True,
+    )
+    unit_text = torch.nn.functional.normalize(torch.randn(32, 384), dim=-1)
+    text_rms = float(fusion.text_proj(unit_text).pow(2).mean().sqrt().item())
+    cat_rms = float(fusion.cat_emb.weight.pow(2).mean().sqrt().item())
+    assert fusion.subcat_emb is not None
+    subcat_rms = float(fusion.subcat_emb.weight.pow(2).mean().sqrt().item())
+    title_rms = float(fusion.title_len_proj.weight.pow(2).mean().sqrt().item())
+    assert text_rms > cat_rms
+    assert text_rms > subcat_rms
+    assert text_rms > title_rms
+    assert cat_rms < 0.05
+    assert subcat_rms < 0.05
+    assert title_rms < 0.05
+
     # KGMatcher strict zero when candidate or history has no entities
     rel_mat = torch.randn(16, 100)
     matcher = KGMatcher(

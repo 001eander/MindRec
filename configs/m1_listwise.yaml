@@ -4,7 +4,7 @@ loss_type: listwise
 epochs: 20
 patience: 4
 batch_size: 64
-lr_head: 5.0e-3
+lr_head: 1.0e-3
 weight_decay: 1.0e-2
 
 model:
