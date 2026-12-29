@@ -234,3 +234,9 @@
 - [fig3_phase3_learning_curves.png](../figures/fig3_phase3_learning_curves.png)：Phase 3 样本量学习曲线（3 种子均值±标准差）与小样本收缩/图谱消融
 - [fig4_temporal_and_holdout.png](../figures/fig4_temporal_and_holdout.png)：11/13 → 11/14 → 11/15 跨日时间外推轨迹与 `E1` / `E2` 分层表现
 - 典型成功/失败案例表：`runs/m6_lora_ent_r8/{test,E1,E2}_cases.csv`
+
+---
+
+## Post-Holdout 二期扩展探索指针（Issue #4）
+
+- 在上述 PR #3 首次冻结主结果之外，围绕 `Qwen3-Embedding-0.6B` 的 P0（离线冻结先验拆解与指令/结构化文本消融）及 P1（Top-8 顶层 LoRA + Split-Layer 长度分桶 GradCache + LP-FT）二期扩展实验已单独归档于 [07-qwen3-p0-p1-exploration.md](./07-qwen3-p0-p1-exploration.md) 与 [fig5_qwen3_p0_p1_exploration.png](../figures/fig5_qwen3_p0_p1_exploration.png)，不覆盖本文件记录的首次无窥视主交付结论。

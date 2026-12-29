@@ -1,0 +1,35 @@
+base_config: base.yaml
+exp_name: qwen3_lora_top8_p1
+text_format: instruct_structured
+epochs: 6
+patience: 3
+batch_size: 64
+grad_accum_steps: 1
+eval_batch_size: 64
+train_max_history_len: 50
+train_max_negatives: 20
+hard_negative_ratio: 0.5
+lr_backbone: 1.0e-4
+lr_head: 5.0e-4
+weight_decay: 2.0e-2
+encode_micro_batch_size: 128
+use_grad_cache: true
+grad_cache_chunk_size: 128
+
+model:
+  scorer_type: neural_biencoder
+  backbone: lora_llm
+  lora_rank: 8
+  lora_dropout: 0.05
+  lora_top_k_layers: 8
+  model_name_or_path: models_cache/Qwen3-Embedding-0.6B
+  model_revision: null
+  max_seq_length: 224
+  local_files_only: true
+  gradient_checkpointing: false
+  d_model: 512
+  dropout: 0.2
+  history_agg: mean
+  use_subcat: false
+  use_entity: true
+  use_relation: false

@@ -195,15 +195,193 @@ def test_news_fusion_balanced_initial_scales() -> None:
 
 
 def test_reader_encoder_empty_history_outputs_zero_without_nan() -> None:
-    for agg in ("mean", "target_attention"):
+    for agg in (
+        "mean",
+        "target_attention",
+        "residual_target_attention",
+        "recency_residual_target_attention",
+    ):
         enc = ReaderEncoder(d_model=64, history_agg=agg, num_heads=4)
-        hist = torch.randn(2, 4, 64)
-        cand = torch.randn(2, 3, 64)
+        hist = torch.randn(2, 4, 64, requires_grad=True)
+        cand = torch.randn(2, 3, 64, requires_grad=True)
         mask = torch.tensor([[True, True, False, False], [False, False, False, False]])
         out = enc(hist, mask, cand)
         assert out.shape == (2, 3, 64)
         assert torch.isfinite(out).all()
         assert torch.allclose(out[1], torch.zeros_like(out[1]), atol=0.0)
+        out.sum().backward()
+        for p in enc.parameters():
+            assert p.grad is not None
+            assert torch.isfinite(p.grad).all()
+
+
+def test_residual_and_recency_target_attention_param_budget_and_long_seq() -> None:
+    res_enc = ReaderEncoder(d_model=512, history_agg="residual_target_attention")
+    rec_enc = ReaderEncoder(d_model=512, history_agg="recency_residual_target_attention")
+    assert sum(p.numel() for p in res_enc.parameters()) == 2
+    assert sum(p.numel() for p in rec_enc.parameters()) == 3
+
+    # Long history (>256) in bf16 must remain finite and emphasize rightmost (most recent) item
+    hist_len = 300
+    hist = torch.zeros(1, hist_len, 16, dtype=torch.bfloat16)
+    hist[0, 0, 0] = 1.0  # oldest item along dim 0
+    hist[0, hist_len - 1, 1] = 1.0  # newest item along dim 1
+    cand = torch.ones(1, 1, 16, dtype=torch.bfloat16)
+    mask = torch.ones(1, hist_len, dtype=torch.bool)
+
+    out = rec_enc(hist, mask, cand)
+    assert out.dtype == torch.bfloat16
+    assert torch.isfinite(out).all()
+    assert float(out[0, 0, 1].item()) > float(out[0, 0, 0].item())
+
+
+def test_frozen_precomputed_backbone_supports_1024d_and_d512() -> None:
+    cfg = RankerConfig(
+        scorer_type="neural_biencoder",
+        backbone="frozen_precomputed",
+        precomputed_dim=1024,
+        d_model=512,
+        history_agg="residual_target_attention",
+        use_entity=True,
+        num_categories=18,
+        num_subcategories=265,
+    )
+    model = NewsRanker(cfg)
+    assert model.text_encoder.output_dim == 1024
+    assert model.text_encoder.hf_model is None
+
+    U, B, L, K = 6, 2, 3, 4
+    scores = model.forward_from_unique_features(
+        text_embs=torch.nn.functional.normalize(torch.randn(U, 1024), dim=-1),
+        cat_ids=torch.randint(0, 18, (U,)),
+        subcat_ids=torch.randint(0, 265, (U,)),
+        title_log_len_std=torch.randn(U),
+        ent_vecs=torch.nn.functional.normalize(torch.randn(U, 100), dim=-1),
+        has_ent=torch.ones(U),
+        top_ent_vecs=torch.randn(U, 2, 100),
+        top_ent_mask=torch.ones(U, 2),
+        history_local_idx=torch.randint(0, U, (B, L)),
+        history_mask=torch.tensor([[True, True, False], [False, False, False]]),
+        cand_local_idx=torch.randint(0, U, (B, K)),
+        exact_qid_feats=torch.zeros(B, K, 3),
+    )
+    assert scores.shape == (B, K)
+    assert torch.isfinite(scores).all()
+
+    # Verify LP-FT head state compatibility between frozen_precomputed and lora_llm heads
+    head_state = {k: v for k, v in model.state_dict().items() if not k.startswith("text_encoder.")}
+    assert len(head_state) > 0
+    model_copy = NewsRanker(cfg)
+    incompat = model_copy.load_state_dict(head_state, strict=False)
+    assert incompat.unexpected_keys == []
+    assert all(k.startswith("text_encoder.") for k in incompat.missing_keys)
+
+
+@pytest.mark.slow
+def test_top_k_lora_and_grad_cache_exact_gradient_parity() -> None:
+    from src.data.dataset import NewsFeatureStore
+    from src.train import _backward_grad_cache_batch, _forward_batch
+
+    torch.manual_seed(42)
+    cfg = RankerConfig(
+        scorer_type="neural_biencoder",
+        backbone="lora_minilm",
+        lora_rank=4,
+        lora_dropout=0.05,
+        lora_top_k_layers=2,
+        model_name_or_path=MINILM_MODEL_NAME,
+        model_revision=MINILM_REVISION,
+        max_seq_length=32,
+        local_files_only=True,
+        gradient_checkpointing=True,
+        d_model=64,
+        history_agg="residual_target_attention",
+        use_entity=False,
+        num_categories=4,
+        num_subcategories=4,
+    )
+    model_std = NewsRanker(cfg)
+    model_gc = NewsRanker(cfg)
+    model_gc.load_state_dict(model_std.state_dict())
+
+    # Verify only top-2 layers (indices 4 and 5 out of 6) carry trainable LoRA weights
+    trainable_backbone_names = [
+        name for name, p in model_std.text_encoder.named_parameters() if p.requires_grad
+    ]
+    assert len(trainable_backbone_names) > 0
+    assert all((".layer.4." in name or ".layer.5." in name) for name in trainable_backbone_names)
+
+    import pandas as pd
+
+    news_df = pd.DataFrame(
+        [
+            {
+                "news_id": f"N{i}",
+                "category": "news",
+                "subcategory": "newsus",
+                "title": f"Breaking news story number {i} about politics and sports",
+                "abstract": f"Detailed abstract for article {i}",
+                "url": "",
+                "title_entities": "[]",
+                "abstract_entities": "[]",
+            }
+            for i in range(5)
+        ]
+    )
+    store = NewsFeatureStore.from_news_df(
+        news_df=news_df,
+        train_news_ids=[f"N{i}" for i in range(5)],
+        news_to_row={f"N{i}": i for i in range(5)},
+        news_embeddings=np.zeros((5, 384), dtype=np.float32),
+    )
+    batch = {
+        "unique_news_idx": torch.arange(5, dtype=torch.long),
+        "history_local_idx": torch.tensor([[0, 1], [2, 0]], dtype=torch.long),
+        "history_mask": torch.tensor([[True, True], [True, False]], dtype=torch.bool),
+        "cand_local_idx": torch.tensor([[2, 3, 4], [1, 3, 4]], dtype=torch.long),
+        "cand_mask": torch.tensor([[True, True, True], [True, True, False]], dtype=torch.bool),
+        "labels": torch.tensor([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=torch.float32),
+        "exact_qid_feats": torch.zeros((2, 3, 3), dtype=torch.float32),
+    }
+
+    device = torch.device("cpu")
+    model_std.train()
+    model_gc.train()
+
+    # Run standard forward/backward with chunk size 2 (matching GradCache chunking + RNG seed)
+    torch.manual_seed(1234)
+    scores_std = _forward_batch(model_std, batch, store, device=device, encode_micro_batch_size=2)
+    loss_std = compute_ranking_loss(
+        scores_std, batch["labels"], batch["cand_mask"], loss_type="listwise"
+    )
+    loss_std.backward()
+
+    torch.manual_seed(1234)
+    scaler = torch.amp.GradScaler("cuda", enabled=False)
+    loss_gc = _backward_grad_cache_batch(
+        model_gc,
+        batch,
+        store,
+        device=device,
+        amp_dtype=torch.float32,
+        use_amp=False,
+        loss_type="listwise",
+        grad_accum_steps=1,
+        chunk_size=2,
+        scaler=scaler,
+    )
+
+    assert loss_gc == pytest.approx(float(loss_std.item()), abs=1e-5)
+    for (name, p_std), (_, p_gc) in zip(
+        model_std.named_parameters(), model_gc.named_parameters(), strict=True
+    ):
+        if not p_std.requires_grad:
+            continue
+        assert p_std.grad is not None, f"Missing std grad for {name}"
+        assert p_gc.grad is not None, f"Missing GradCache grad for {name}"
+        assert torch.allclose(p_std.grad, p_gc.grad, atol=1e-5, rtol=1e-4), (
+            f"Grad mismatch on {name}: max diff {(p_std.grad - p_gc.grad).abs().max().item()}"
+        )
 
 
 def test_config_rejects_unknown_keys_and_invalid_linear_combinations() -> None:

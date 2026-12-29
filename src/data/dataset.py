@@ -12,7 +12,7 @@ import torch
 from torch.utils.data import Dataset
 
 from src.data.kg_features import NewsKGFeatures, build_news_kg_features
-from src.data.loaders import ENTITY_EMBEDDING_DIM, ImpressionRecord, format_news_text
+from src.data.loaders import ENTITY_EMBEDDING_DIM, ImpressionRecord, format_news_text_by_mode
 
 EXACT_QID_FEAT_DIM = 3
 
@@ -132,6 +132,7 @@ class NewsFeatureStore:
         entity_vecs: Mapping[str, np.ndarray] | None = None,
         relation_top_m: int = 2,
         fitted_preprocessor: FittedNewsPreprocessor | None = None,
+        text_format: str = "plain",
     ) -> NewsFeatureStore:
         """Build a NewsFeatureStore fitting vocabs/scalers strictly on `train_news_ids`."""
         df = news_df.drop_duplicates(subset=["news_id"], keep="first").reset_index(drop=True)
@@ -140,7 +141,32 @@ class NewsFeatureStore:
 
         titles = df["title"].tolist()
         abstracts = df["abstract"].tolist()
-        texts = tuple(format_news_text(t, a) for t, a in zip(titles, abstracts, strict=True))
+        categories = df["category"].tolist()
+        subcategories = df["subcategory"].tolist()
+        title_ents = (
+            df["title_entities"].tolist()
+            if "title_entities" in df.columns
+            else [""] * len(news_ids)
+        )
+        abstract_ents = (
+            df["abstract_entities"].tolist()
+            if "abstract_entities" in df.columns
+            else [""] * len(news_ids)
+        )
+        texts = tuple(
+            format_news_text_by_mode(
+                t,
+                a,
+                category=c,
+                subcategory=sc,
+                title_entities_raw=te,
+                abstract_entities_raw=ae,
+                text_format=text_format,
+            )
+            for t, a, c, sc, te, ae in zip(
+                titles, abstracts, categories, subcategories, title_ents, abstract_ents, strict=True
+            )
+        )
         raw_log_lens = np.asarray([np.log1p(len(t.split())) for t in titles], dtype=np.float32)
 
         if fitted_preprocessor is None:
@@ -233,14 +259,20 @@ class ImpressionDataset(Dataset[PreparedImpression]):
         history_mode: str = "full",
         max_history_len: int | None = None,
         train_max_negatives: int | None = None,
+        hard_negative_ratio: float = 0.0,
         seed: int = 20261208,
     ) -> None:
         if train_max_negatives is not None and train_max_negatives <= 0:
             raise ValueError(f"train_max_negatives must be >= 1 or None, got {train_max_negatives}")
+        if not (0.0 <= hard_negative_ratio <= 1.0):
+            raise ValueError(
+                f"hard_negative_ratio must be within [0.0, 1.0], got {hard_negative_ratio}"
+            )
         self.store = store
         self.history_mode = history_mode
         self.max_history_len = max_history_len
         self.train_max_negatives = train_max_negatives
+        self.hard_negative_ratio = float(hard_negative_ratio)
         self._seed = seed
         self._sample_step = 0
 
@@ -307,9 +339,35 @@ class ImpressionDataset(Dataset[PreparedImpression]):
         # Worker-safe per-draw RNG seeded from (seed, index, draw counter)
         self._sample_step += 1
         rng = np.random.default_rng((self._seed, index, self._sample_step))
-        chosen_negs = rng.choice(
-            neg_positions, size=self.train_max_negatives, replace=False
-        ).tolist()
+
+        chosen_negs: list[int] = []
+        remaining_negs = neg_positions
+        if self.hard_negative_ratio > 0.0 and item.history_indices:
+            n_hard = min(
+                len(neg_positions),
+                round(self.train_max_negatives * self.hard_negative_ratio),
+            )
+            if n_hard > 0:
+                hist_embs = self.store.precomputed_embs[list(item.history_indices)]
+                reader_vec = hist_embs.mean(axis=0)
+                norm = float(np.linalg.norm(reader_vec))
+                if norm > 1e-8:
+                    reader_vec = reader_vec / norm
+                    neg_news_idx = [item.candidate_indices[p] for p in neg_positions]
+                    neg_embs = self.store.precomputed_embs[neg_news_idx]
+                    sims = neg_embs @ reader_vec
+                    order = np.argsort(-sims, kind="mergesort")
+                    hard_idx = set(order[:n_hard].tolist())
+                    chosen_negs = [neg_positions[i] for i in order[:n_hard].tolist()]
+                    remaining_negs = [p for i, p in enumerate(neg_positions) if i not in hard_idx]
+
+        n_rand = self.train_max_negatives - len(chosen_negs)
+        if n_rand > 0 and remaining_negs:
+            rand_negs = rng.choice(
+                remaining_negs, size=min(n_rand, len(remaining_negs)), replace=False
+            ).tolist()
+            chosen_negs.extend(rand_negs)
+
         keep = sorted(pos_positions + chosen_negs)
         return PreparedImpression(
             impression_id=item.impression_id,

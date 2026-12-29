@@ -86,12 +86,14 @@ def build_store_and_relations(
     train_news_ids: set[str] | None = None,
     fitted_preprocessor: FittedNewsPreprocessor | None = None,
     allow_final_holdout: bool = False,
+    text_format: str = "plain",
+    embeddings_dir: Path | str | None = None,
 ) -> tuple[NewsFeatureStore, torch.Tensor | None, pd.DataFrame]:
     """Load news metadata, embeddings, optional KG `.vec` files, and build NewsFeatureStore."""
     data_path = Path(data_dir)
     allow_dev = source == "dev" and allow_final_holdout
     news_df = load_news(data_path, source=source, allow_final_holdout=allow_dev)
-    news_to_row, news_embs = load_news_embeddings(data_path)
+    news_to_row, news_embs = load_news_embeddings(data_path, embeddings_dir=embeddings_dir)
 
     entity_vecs = None
     if use_entity or use_relation:
@@ -117,6 +119,7 @@ def build_store_and_relations(
         entity_vecs=entity_vecs,
         relation_top_m=relation_top_m,
         fitted_preprocessor=fitted_preprocessor,
+        text_format=text_format,
     )
     return store, relation_matrix, news_df
 
@@ -209,6 +212,123 @@ def build_offline_text_cache(
     idx_tensor = torch.tensor(news_indices, dtype=torch.long)
     cache[idx_tensor] = embs.detach().cpu().float()
     return cache
+
+
+def _backward_grad_cache_batch(
+    model: NewsRanker,
+    batch: dict[str, Any],
+    store: NewsFeatureStore,
+    *,
+    device: torch.device,
+    amp_dtype: torch.dtype,
+    use_amp: bool,
+    loss_type: str,
+    grad_accum_steps: int,
+    chunk_size: int,
+    scaler: torch.amp.GradScaler,
+) -> float:
+    """Exact length-sorted GradCache step (with split-layer replay when Top-K LoRA is active)."""
+    unique_idx: torch.Tensor = batch["unique_news_idx"]
+    unique_texts = [store.texts[int(i)] for i in unique_idx.tolist()]
+    n_unique = len(unique_texts)
+    eff_chunk = max(1, int(chunk_size))
+    use_split = model.text_encoder.supports_split_grad_cache
+
+    order = (
+        sorted(range(n_unique), key=lambda i: len(unique_texts[i]))
+        if n_unique > eff_chunk
+        else list(range(n_unique))
+    )
+    sorted_texts = [unique_texts[i] for i in order]
+    inv_order = [0] * n_unique
+    for pos, orig_idx in enumerate(order):
+        inv_order[orig_idx] = pos
+
+    # Stage 1: No-grad forward encoding of all length-sorted unique news chunks
+    chunk_states: list[
+        tuple[int, int, torch.Tensor | None, torch.Tensor | None, dict[str, Any] | None]
+    ] = []
+    cached_chunks: list[torch.Tensor] = []
+    with torch.no_grad():
+        for start in range(0, n_unique, eff_chunk):
+            end = min(start + eff_chunk, n_unique)
+            if use_split:
+                with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+                    embs, split_state = model.text_encoder.encode_texts_chunk_capture_split(
+                        sorted_texts[start:end], device=device
+                    )
+                chunk_states.append(
+                    (start, end, split_state["cpu_rng"], split_state["cuda_rng"], split_state)
+                )
+            else:
+                cpu_rng = torch.get_rng_state()
+                cuda_rng = torch.cuda.get_rng_state(device) if device.type == "cuda" else None
+                chunk_states.append((start, end, cpu_rng, cuda_rng, None))
+                with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+                    embs = model.text_encoder.encode_texts_chunk(
+                        sorted_texts[start:end], device=device
+                    )
+            cached_chunks.append(embs)
+
+    if cached_chunks:
+        sorted_embs = torch.cat(cached_chunks, dim=0)
+        inv_idx = torch.tensor(inv_order, dtype=torch.long, device=device)
+        cached_embs = sorted_embs.index_select(0, inv_idx)
+    else:
+        cached_embs = torch.empty(
+            (0, model.text_encoder.output_dim), dtype=torch.float32, device=device
+        )
+
+    # Stage 2: Interaction/head forward & backward on detached leaf embeddings
+    emb_leaf = cached_embs.detach().requires_grad_(True)
+    cand_mask = batch["cand_mask"].to(device, non_blocking=True)
+    labels = batch["labels"].to(device, non_blocking=True)
+    with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+        news_feats = store.gather_tensors(unique_idx, device, override_text_embs=emb_leaf)
+        scores = model.forward_from_unique_features(
+            **news_feats,
+            history_local_idx=batch["history_local_idx"].to(device, non_blocking=True),
+            history_mask=batch["history_mask"].to(device, non_blocking=True),
+            cand_local_idx=batch["cand_local_idx"].to(device, non_blocking=True),
+            exact_qid_feats=batch["exact_qid_feats"].to(device, non_blocking=True),
+        )
+        loss = compute_ranking_loss(scores, labels, cand_mask, loss_type=loss_type)
+        scaled_loss = loss / float(grad_accum_steps)
+
+    if scaler.is_enabled():
+        scaler.scale(scaled_loss).backward()
+    else:
+        scaled_loss.backward()
+
+    loss_val = float(loss.detach().item())
+    emb_grad = emb_leaf.grad
+
+    # Stage 3: Chunked backbone backward (replays ONLY top-K layers when split-cache is active)
+    if emb_grad is not None and model.text_encoder.lora_rank > 0 and n_unique > 0:
+        order_idx = torch.tensor(order, dtype=torch.long, device=device)
+        sorted_grad = emb_grad.index_select(0, order_idx)
+        saved_cpu_rng = torch.get_rng_state()
+        saved_cuda_rng = torch.cuda.get_rng_state(device) if device.type == "cuda" else None
+        try:
+            for c_start, c_end, c_cpu_rng, c_cuda_rng, c_split_state in chunk_states:
+                if c_cpu_rng is not None:
+                    torch.set_rng_state(c_cpu_rng)
+                if c_cuda_rng is not None:
+                    torch.cuda.set_rng_state(c_cuda_rng, device)
+                with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+                    if c_split_state is not None:
+                        chunk_embs = model.text_encoder.encode_from_split_state(c_split_state)
+                    else:
+                        chunk_embs = model.text_encoder.encode_texts_chunk(
+                            sorted_texts[c_start:c_end], device=device
+                        )
+                chunk_embs.backward(sorted_grad[c_start:c_end])
+        finally:
+            torch.set_rng_state(saved_cpu_rng)
+            if saved_cuda_rng is not None:
+                torch.cuda.set_rng_state(saved_cuda_rng, device)
+
+    return loss_val
 
 
 def _forward_batch(
@@ -396,10 +516,14 @@ def run_training(
         use_relation=cfg.model.use_relation,
         relation_top_m=cfg.model.relation_top_m,
         train_news_ids=train_news_ids,
+        text_format=cfg.text_format,
+        embeddings_dir=cfg.precomputed_embeddings_dir,
     )
 
     cfg.model.num_categories = store.num_categories
     cfg.model.num_subcategories = store.num_subcategories
+    if cfg.model.backbone == "frozen_precomputed":
+        cfg.model.precomputed_dim = int(store.precomputed_embs.shape[1])
 
     train_ds = ImpressionDataset(
         train_records,
@@ -407,6 +531,7 @@ def run_training(
         history_mode=cfg.history_mode,
         max_history_len=cfg.train_max_history_len,
         train_max_negatives=cfg.train_max_negatives,
+        hard_negative_ratio=cfg.hard_negative_ratio,
         seed=cfg.train_seed,
     )
     val_ds = ImpressionDataset(
@@ -419,6 +544,27 @@ def run_training(
     )
 
     model = NewsRanker(cfg.model, relation_matrix=relation_matrix).to(device)
+    if cfg.init_head_from is not None:
+        init_ckpt = torch.load(cfg.init_head_from, map_location="cpu", weights_only=False)
+        if init_ckpt.get("preprocessor") != store.preprocessor.to_dict():
+            raise ValueError(
+                f"Preprocessor mismatch when warm-starting head from {cfg.init_head_from}"
+            )
+        head_state = {
+            k: v
+            for k, v in init_ckpt["model_state_dict"].items()
+            if not k.startswith("text_encoder.")
+        }
+        incompat = model.load_state_dict(head_state, strict=False)
+        if incompat.unexpected_keys:
+            raise ValueError(
+                f"Unexpected keys when loading head from {cfg.init_head_from}: "
+                f"{incompat.unexpected_keys}"
+            )
+        print(
+            f"[LP-FT] Warm-started {len(head_state)} head tensors from {cfg.init_head_from}",
+            flush=True,
+        )
     if cfg.model.scorer_type == "linear_interaction":
         fit_linear_feature_scaler(model, train_ds, store, device=device)
 
@@ -491,26 +637,41 @@ def run_training(
         n_batches = 0
 
         for step_idx, batch in enumerate(train_loader, start=1):
-            cand_mask = batch["cand_mask"].to(device, non_blocking=True)
-            labels = batch["labels"].to(device, non_blocking=True)
-
-            with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
-                scores = _forward_batch(
+            if cfg.use_grad_cache and model.text_encoder.uses_raw_text:
+                batch_loss = _backward_grad_cache_batch(
                     model,
                     batch,
                     store,
                     device=device,
-                    encode_micro_batch_size=cfg.encode_micro_batch_size,
+                    amp_dtype=amp_dtype,
+                    use_amp=use_amp,
+                    loss_type=cfg.loss_type,
+                    grad_accum_steps=cfg.grad_accum_steps,
+                    chunk_size=cfg.grad_cache_chunk_size,
+                    scaler=scaler,
                 )
-                loss = compute_ranking_loss(scores, labels, cand_mask, loss_type=cfg.loss_type)
-                scaled_loss = loss / float(cfg.grad_accum_steps)
-
-            if scaler.is_enabled():
-                scaler.scale(scaled_loss).backward()
             else:
-                scaled_loss.backward()
+                cand_mask = batch["cand_mask"].to(device, non_blocking=True)
+                labels = batch["labels"].to(device, non_blocking=True)
 
-            running_loss += float(loss.detach().item())
+                with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+                    scores = _forward_batch(
+                        model,
+                        batch,
+                        store,
+                        device=device,
+                        encode_micro_batch_size=cfg.encode_micro_batch_size,
+                    )
+                    loss = compute_ranking_loss(scores, labels, cand_mask, loss_type=cfg.loss_type)
+                    scaled_loss = loss / float(cfg.grad_accum_steps)
+
+                if scaler.is_enabled():
+                    scaler.scale(scaled_loss).backward()
+                else:
+                    scaled_loss.backward()
+                batch_loss = float(loss.detach().item())
+
+            running_loss += batch_loss
             n_batches += 1
 
             if step_idx % cfg.grad_accum_steps == 0 or step_idx == len(train_loader):
