@@ -128,6 +128,7 @@ def evaluate_checkpoint(
     *,
     split: str = "val",
     data_dir: Path | str | None = None,
+    embeddings_dir: Path | str | None = None,
     allow_test: bool = False,
     allow_final_holdout: bool = False,
     compare_baseline_csv: Path | str | None = None,
@@ -143,6 +144,9 @@ def evaluate_checkpoint(
     ckpt = torch.load(ckpt_file, map_location="cpu", weights_only=False)
     cfg = ExperimentConfig.from_dict(ckpt["config"])
     effective_data_dir = Path(data_dir) if data_dir is not None else Path(cfg.data_dir)
+    effective_embeddings_dir = (
+        embeddings_dir if embeddings_dir is not None else cfg.precomputed_embeddings_dir
+    )
     preprocessor = FittedNewsPreprocessor.from_dict(ckpt["preprocessor"])
     seen_train_readers = set(ckpt.get("train_reader_ids", ckpt.get("train_user_ids", [])))
 
@@ -163,6 +167,8 @@ def evaluate_checkpoint(
         relation_top_m=cfg.model.relation_top_m,
         fitted_preprocessor=preprocessor,
         allow_final_holdout=(source == "dev" and allow_final_holdout),
+        text_format=cfg.text_format,
+        embeddings_dir=effective_embeddings_dir,
     )
 
     dataset = ImpressionDataset(
@@ -263,6 +269,12 @@ def main() -> None:
     )
     parser.add_argument("--data-dir", type=str, default=None, help="Override data directory.")
     parser.add_argument(
+        "--embeddings-dir",
+        type=str,
+        default=None,
+        help="Override precomputed embeddings directory (e.g. dev cache for Post-Holdout E1/E2).",
+    )
+    parser.add_argument(
         "--allow-test-eval",
         action="store_true",
         help="Explicitly permit evaluating Development Test Split (`test`, 2019-11-14).",
@@ -297,6 +309,7 @@ def main() -> None:
         args.checkpoint,
         split=args.split,
         data_dir=args.data_dir,
+        embeddings_dir=args.embeddings_dir,
         allow_test=args.allow_test_eval,
         allow_final_holdout=args.allow_final_holdout_eval,
         compare_baseline_csv=args.compare_baseline,

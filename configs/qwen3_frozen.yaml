@@ -1,0 +1,22 @@
+base_config: base.yaml
+exp_name: qwen3_frozen_plain_d256_mean
+precomputed_embeddings_dir: runs/cache/qwen3_0.6b_plain_train
+text_format: plain
+epochs: 15
+patience: 4
+batch_size: 32
+eval_batch_size: 64
+grad_accum_steps: 1
+lr_head: 5.0e-4
+weight_decay: 2.0e-2
+
+model:
+  scorer_type: neural_biencoder
+  backbone: frozen_precomputed
+  precomputed_dim: 1024
+  d_model: 256
+  dropout: 0.2
+  history_agg: mean
+  use_subcat: false
+  use_entity: true
+  use_relation: false

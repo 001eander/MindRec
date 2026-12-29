@@ -21,9 +21,12 @@ class RankerConfig:
     """Configuration switches controlling every M0-M7 ablation from one schema."""
 
     scorer_type: str = "neural_biencoder"  # linear_interaction | neural_biencoder
-    backbone: str = "frozen_minilm"  # frozen_minilm | adapter_minilm | lora_minilm | lora_llm
+    backbone: str = "frozen_minilm"  # frozen_minilm | frozen_precomputed | adapter_minilm | lora_minilm | lora_llm
+    precomputed_dim: int = 384
     lora_rank: int = 0
     lora_dropout: float = 0.05
+    lora_top_k_layers: int | None = None
+    lora_target_modules: list[str] | None = None
     model_name_or_path: str = MINILM_MODEL_NAME
     model_revision: str | None = MINILM_REVISION
     max_seq_length: int = 256
@@ -33,7 +36,7 @@ class RankerConfig:
     d_model: int = 256
     num_heads: int = 4
     dropout: float = 0.1
-    history_agg: str = "target_attention"  # mean | target_attention
+    history_agg: str = "target_attention"  # mean | target_attention | residual_target_attention | recency_residual_target_attention
 
     use_subcat: bool = False
     use_entity: bool = False
@@ -105,8 +108,11 @@ class NewsRanker(nn.Module):
 
         self.text_encoder = TextEncoder(
             backbone=config.backbone,
+            precomputed_dim=config.precomputed_dim,
             lora_rank=config.lora_rank,
             lora_dropout=config.lora_dropout,
+            lora_top_k_layers=config.lora_top_k_layers,
+            lora_target_modules=config.lora_target_modules,
             adapter_dropout=config.lora_dropout,
             model_name_or_path=config.model_name_or_path,
             model_revision=config.model_revision,

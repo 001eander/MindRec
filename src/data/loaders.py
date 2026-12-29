@@ -25,6 +25,13 @@ NEWS_COLUMNS: tuple[str, ...] = (
 ENTITY_EMBEDDING_DIM = 100
 NEWS_EMBEDDING_DIM = 384
 
+QWEN3_NEWS_INSTRUCTION = (
+    "Represent this news article for personalized click propensity and reader interest matching."
+)
+SUPPORTED_TEXT_FORMATS: frozenset[str] = frozenset(
+    {"plain", "structured", "instruct_plain", "instruct_structured"}
+)
+
 
 class DataIsolationError(PermissionError):
     """Raised when code attempts to access a protected evaluation split."""
@@ -102,6 +109,89 @@ def format_news_text(title: str, abstract: str) -> str:
     return f"{title.strip()} {abstract.strip()}".strip()
 
 
+def _extract_entity_labels(
+    title_entities_raw: str,
+    abstract_entities_raw: str,
+    *,
+    min_confidence: float = 0.8,
+    max_entities: int = 5,
+) -> list[str]:
+    """Extract deduplicated high-confidence entity labels (title entities first)."""
+    seen: set[str] = set()
+    labels: list[str] = []
+    for raw in (title_entities_raw, abstract_entities_raw):
+        entries = parse_entities_json(raw)
+        scored: list[tuple[float, int, str]] = []
+        for idx, item in enumerate(entries):
+            conf_raw = item.get("Confidence", 0.0)
+            conf = float(conf_raw) if isinstance(conf_raw, int | float) else 0.0
+            label_raw = item.get("Label", "")
+            label = str(label_raw).strip() if label_raw is not None else ""
+            if label and conf >= min_confidence:
+                scored.append((conf, idx, label))
+        scored.sort(key=lambda x: (-x[0], x[1]))
+        for _, _, label in scored:
+            key = label.lower()
+            if key not in seen:
+                seen.add(key)
+                labels.append(label)
+                if len(labels) >= max_entities:
+                    return labels
+    return labels
+
+
+def format_news_text_by_mode(
+    title: str,
+    abstract: str,
+    *,
+    category: str = "",
+    subcategory: str = "",
+    title_entities_raw: str = "",
+    abstract_entities_raw: str = "",
+    text_format: str = "plain",
+    entity_min_confidence: float = 0.8,
+    max_entities: int = 5,
+) -> str:
+    """Format news article text under `plain`, `structured`, `instruct_plain`, or `instruct_structured`."""
+    if text_format not in SUPPORTED_TEXT_FORMATS:
+        raise ValueError(
+            f"Unsupported text_format: {text_format!r}; expected one of {sorted(SUPPORTED_TEXT_FORMATS)}"
+        )
+    if text_format == "plain":
+        return format_news_text(title, abstract)
+
+    if text_format == "instruct_plain":
+        plain = format_news_text(title, abstract)
+        return f"Instruct: {QWEN3_NEWS_INSTRUCTION}\nQuery: {plain}"
+
+    cat_clean = category.strip()
+    subcat_clean = subcategory.strip()
+    title_clean = title.strip()
+    abstract_clean = abstract.strip()
+    parts: list[str] = []
+    if cat_clean and subcat_clean:
+        parts.append(f"Category: {cat_clean} / {subcat_clean}.")
+    elif cat_clean:
+        parts.append(f"Category: {cat_clean}.")
+    if title_clean:
+        parts.append(f"Title: {title_clean}.")
+    if abstract_clean:
+        parts.append(f"Abstract: {abstract_clean}")
+    ent_labels = _extract_entity_labels(
+        title_entities_raw,
+        abstract_entities_raw,
+        min_confidence=entity_min_confidence,
+        max_entities=max_entities,
+    )
+    if ent_labels:
+        parts.append(f"Entities: {', '.join(ent_labels)}.")
+    structured = " ".join(parts).strip()
+
+    if text_format == "structured":
+        return structured
+    return f"Instruct: {QWEN3_NEWS_INSTRUCTION}\nQuery: {structured}"
+
+
 def parse_entities_json(raw: str) -> list[dict[str, object]]:
     """Parse MIND title_entities / abstract_entities JSON column safely."""
     if not raw or raw == "[]":
@@ -171,9 +261,17 @@ def load_behaviors(
     return records
 
 
-def load_news_embeddings(data_dir: Path | str) -> tuple[dict[str, int], np.ndarray]:
-    """Load precomputed 384-dim L2-normalized MiniLM embeddings and `news_id -> row` map."""
-    emb_dir = Path(data_dir) / "embedding"
+def load_news_embeddings(
+    data_dir: Path | str,
+    *,
+    embeddings_dir: Path | str | None = None,
+) -> tuple[dict[str, int], np.ndarray]:
+    """Load precomputed L2-normalized news embeddings and `news_id -> row` map.
+
+    Defaults to `data/embedding` (384-dim MiniLM). When `embeddings_dir` is provided,
+    loads custom offline precomputed embeddings (e.g. 1024-dim Qwen3-Embedding-0.6B).
+    """
+    emb_dir = Path(embeddings_dir) if embeddings_dir is not None else Path(data_dir) / "embedding"
     index_df = pd.read_csv(
         emb_dir / "news_embedding_index.tsv",
         sep="\t",
@@ -181,7 +279,9 @@ def load_news_embeddings(data_dir: Path | str) -> tuple[dict[str, int], np.ndarr
     )
     news_to_row = dict(zip(index_df["news_id"].tolist(), index_df["row"].tolist(), strict=True))
     embeddings = np.load(emb_dir / "news_embedding.npy").astype(np.float32, copy=False)
-    if embeddings.ndim != 2 or embeddings.shape[1] != NEWS_EMBEDDING_DIM:
+    if embeddings.ndim != 2 or embeddings.shape[1] <= 0:
+        raise ValueError(f"Expected 2D news_embedding.npy, got shape {embeddings.shape}")
+    if embeddings_dir is None and embeddings.shape[1] != NEWS_EMBEDDING_DIM:
         raise ValueError(
             f"Expected news_embedding.npy shape (N, {NEWS_EMBEDDING_DIM}), got {embeddings.shape}"
         )

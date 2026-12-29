@@ -15,7 +15,11 @@ from src.data.dataset import (
     select_history_ids,
 )
 from src.data.kg_features import build_news_kg_features
-from src.data.loaders import ImpressionRecord
+from src.data.loaders import (
+    QWEN3_NEWS_INSTRUCTION,
+    ImpressionRecord,
+    format_news_text_by_mode,
+)
 
 
 def _make_sample_news_df() -> pd.DataFrame:
@@ -168,3 +172,92 @@ def test_news_store_fit_only_on_train_vocab_and_unique_collator_overlap() -> Non
     assert batch["exact_qid_feats"][0, 0, 2].item() == pytest.approx(1.0, abs=1e-5)  # in last5
     # Impression 1: empty history -> all overlap features strictly 0
     assert float(batch["exact_qid_feats"][1].abs().sum().item()) == 0.0
+
+
+def test_format_news_text_by_mode_and_hard_negative_sampling() -> None:
+    title_ents = json.dumps(
+        [
+            {"Label": "Tom Brady", "WikidataId": "Q313381", "Confidence": 0.99},
+            {"Label": "Low Conf Entity", "WikidataId": "Q999", "Confidence": 0.4},
+        ]
+    )
+    abs_ents = json.dumps(
+        [
+            {"Label": "tom brady", "WikidataId": "Q313381", "Confidence": 1.0},  # dup case-insens
+            {"Label": "New England Patriots", "WikidataId": "Q193390", "Confidence": 0.95},
+        ]
+    )
+    plain = format_news_text_by_mode("Brady throws 4 TDs", "Patriots win", text_format="plain")
+    assert plain == "Brady throws 4 TDs Patriots win"
+
+    structured = format_news_text_by_mode(
+        "Brady throws 4 TDs",
+        "Patriots win",
+        category="sports",
+        subcategory="football_nfl",
+        title_entities_raw=title_ents,
+        abstract_entities_raw=abs_ents,
+        text_format="structured",
+    )
+    assert "Category: sports / football_nfl." in structured
+    assert "Entities: Tom Brady, New England Patriots." in structured
+    assert "Low Conf Entity" not in structured
+
+    inst_struct = format_news_text_by_mode(
+        "Brady throws 4 TDs",
+        "Patriots win",
+        category="sports",
+        subcategory="football_nfl",
+        title_entities_raw=title_ents,
+        abstract_entities_raw=abs_ents,
+        text_format="instruct_structured",
+    )
+    assert inst_struct.startswith(f"Instruct: {QWEN3_NEWS_INSTRUCTION}\nQuery: ")
+    assert structured in inst_struct
+
+    # Hard negative mining: pick highest cosine similarity negatives deterministically
+    news_df = pd.DataFrame(
+        [
+            {
+                "news_id": f"N{i}",
+                "category": "sports",
+                "subcategory": "football_nfl",
+                "title": f"News {i}",
+                "abstract": "",
+                "url": "",
+                "title_entities": "[]",
+                "abstract_entities": "[]",
+            }
+            for i in range(6)
+        ]
+    )
+    # History is N0 = [1, 0, ...]; Negatives: N2 (sim 0.95), N3 (sim 0.8), N4 (sim 0.1), N5 (sim 0.0)
+    embs = np.zeros((6, 4), dtype=np.float32)
+    embs[0] = [1.0, 0.0, 0.0, 0.0]
+    embs[1] = [1.0, 0.0, 0.0, 0.0]  # positive
+    embs[2] = [0.95, 0.31, 0.0, 0.0]  # hardest neg
+    embs[3] = [0.80, 0.60, 0.0, 0.0]  # 2nd hardest neg
+    embs[4] = [0.10, 0.99, 0.0, 0.0]
+    embs[5] = [0.00, 1.00, 0.0, 0.0]
+    store = NewsFeatureStore.from_news_df(
+        news_df=news_df,
+        train_news_ids=[f"N{i}" for i in range(6)],
+        news_to_row={f"N{i}": i for i in range(6)},
+        news_embeddings=embs,
+    )
+    rec = ImpressionRecord(
+        "train",
+        "10",
+        "U1",
+        "11/09/2019 9:00:00 AM",
+        ("N0",),
+        ("N1", "N2", "N3", "N4", "N5"),
+        (1, 0, 0, 0, 0),
+    )
+    ds = ImpressionDataset(
+        [rec], store, train_max_negatives=2, hard_negative_ratio=0.5, seed=20261208
+    )
+    sample = ds[0]
+    assert "N1" in sample.candidate_ids  # positive preserved
+    assert "N2" in sample.candidate_ids  # top-1 hard negative guaranteed
+    assert len(sample.candidate_ids) == 3  # 1 pos + 1 hard neg + 1 rand neg

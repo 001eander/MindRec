@@ -29,6 +29,9 @@ class ExperimentConfig:
     history_mode: str = "full"  # full | last5
     train_max_history_len: int | None = None
     train_max_negatives: int | None = None
+    hard_negative_ratio: float = 0.0
+    text_format: str = "plain"  # plain | structured | instruct_plain | instruct_structured
+    precomputed_embeddings_dir: str | None = None
 
     loss_type: str = "listwise"  # bce | listwise
     epochs: int = 15
@@ -43,6 +46,9 @@ class ExperimentConfig:
     max_grad_norm: float = 1.0
     precision: str = "auto"  # auto | bf16 | fp16 | fp32
     encode_micro_batch_size: int = 128
+    use_grad_cache: bool = False
+    grad_cache_chunk_size: int = 32
+    init_head_from: str | None = None
     num_workers: int = 0
     save_val_predictions: bool = False
 
